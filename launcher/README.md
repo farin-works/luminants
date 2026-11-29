@@ -4,7 +4,7 @@ Native launcher for the managed Luminants Minecraft Java PvP client. Built with 
 
 The current bundled configuration pins **Minecraft Java 26.2, Fabric Loader 0.20.1 and Java 25** with seven approved Fabric mods. The launcher handles installation, hash verification, repair, resumable downloads, game process control, runtime settings and last-session diagnostics. It is independent fan software; Minecraft, Mojang and Microsoft are the property of their respective owners.
 
-Account authentication and Minecraft Java ownership verification are planned for the separate Luminants Fabric Mod/backend. The current local launcher identity does not prove Minecraft ownership, and this project is not yet validated as a complete authenticated client.
+Ely.by Yggdrasil login runs directly in native Rust over HTTPS (`authserver.ely.by`), including TOTP, token refresh, session validation and logout. Credentials live in the OS secret store. Onboarding stores non-secret consent and flag preferences keyed by the immutable Ely.by UUID. The **authlib-injector 1.2.8** JAR is downloaded and SHA-256-verified as part of game installation/repair, *before* the game becomes READY and without requiring an Ely.by login. Game launch verifies its local copy again, then uses `-javaagent:...=ely.by` and the validated profile identity; it does not download the agent on Play. The launcher needs no Luminants Backend for authentication or installation. This integration has not yet been validated with a real Ely.by account or a live Minecraft session on both operating systems.
 
 ## Development
 
@@ -17,7 +17,7 @@ pnpm tauri dev
 
 No environment variable or separate manifest server is needed. The exact game configuration is stored in **[`src/assets/manifest.json`](src/assets/manifest.json)** and compiled into the native executable. The launcher background is **[`src/assets/bg.webp`](src/assets/bg.webp)**. Edits to either file ship only with a new launcher build. For editing rules and security implications, see [bundled game configuration](docs/bundled-manifest.md).
 
-The game installation is downloaded on demand from official Mojang/Fabric and approved HTTPS artifact hosts. Hashes and download sizes remain pinned in the embedded manifest. **Running development/build/test commands does not initiate a Minecraft download.**
+On application startup, missing or corrupted managed game files **or a missing/corrupt authlib-injector** automatically trigger installation or repair using official Mojang/Fabric and pinned approved HTTPS artifact endpoints. An older, otherwise healthy install is upgraded with the agent by the normal repair path. If the agent is removed while the launcher is already open, Play is blocked and the UI offers Repair instead of downloading in the launch path. **Running development/build/test commands does not initiate a Minecraft download.**
 
 ## Validation
 
@@ -35,7 +35,7 @@ A browser-only UI smoke test is available via `node scripts/ui-smoke.mjs` with `
 
 ## Launcher behavior
 
-The main action installs, pauses/resumes, repairs, launches or closes Minecraft according to the current state. The settings dialog contains RAM, fullscreen, resolution, Java/JVM options, installation folder and Steam-style launch options (`KEY=value your-command %command% --options`). The adjacent Diagnostics dialog shows the most recent game stdout/stderr with copying, scrolling and a secondary repair action. A new game launch clears the previous log.
+The main action pauses/resumes installation, repairs the game, requests Ely.by login/onboarding, launches or closes Minecraft according to verified state. The settings dialog contains RAM, fullscreen, resolution, Java/JVM options, installation folder, Steam-style launch options (`KEY=value your-command %command% --options`) and account management. The adjacent Diagnostics dialog shows the most recent game stdout/stderr with copying, scrolling and a secondary repair action. A new game launch clears the previous log and redacts the Ely.by access token in captured output.
 
 On resume and during startup, the installer checks local checkpoint data and verifies managed files against the embedded release configuration and official metadata. Deleted or corrupted artifacts can be downloaded again. Existing user resource packs are preserved where allowed. A locally edited installation plan is not an authoritative launch configuration.
 
