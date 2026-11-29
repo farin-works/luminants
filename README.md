@@ -27,6 +27,6 @@
 
 Для работы над лаунчером перейдите в `launcher/` и следуйте его README. Для прототипов и визуальных референсов используйте `temps/` и `assets/`.
 
-CI для Windows и Linux находится в [`.github/workflows/ci.yml`](.github/workflows/ci.yml); он проверяет проект `launcher/` без скачивания полной игры и без входа в Microsoft.
+Проверки лаунчера запускаются вручную командами из [`launcher/README.md`](launcher/README.md). Автоматические workflow GitHub Actions не настроены.
 
 Luminants — фанатский проект, не связанный официально с Mojang или Microsoft. Minecraft и названия соответствующих продуктов принадлежат их правообладателям.

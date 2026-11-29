@@ -8,7 +8,7 @@ Luminants Launcher is independent fan software. Minecraft, Mojang and Microsoft 
 
 ## Development
 
-Use Node.js 24, pnpm 12.23.0, stable Rust and Python 3.13 to match CI. Install the OS-native [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/), including WebKitGTK 4.1 and D-Bus development libraries on Linux, and the MSVC toolchain and WebView2 on Windows. See [build and package instructions](docs/release.md) for exact commands.
+Use Node.js 24, pnpm 12.23.0, stable Rust and Python 3.13 for the documented development environment. Install the OS-native [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/), including WebKitGTK 4.1 and D-Bus development libraries on Linux, and the MSVC toolchain and WebView2 on Windows. See [build and package instructions](docs/release.md) for exact commands.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -68,7 +68,7 @@ cd src-tauri
 cargo test --locked
 ```
 
-Use `pnpm tauri build --debug --no-bundle` for a native compile smoke test without packaging a production release. The CI workflow checks both Windows and Linux compilation and automated tests. A successful build does not certify Microsoft sign-in, native Java runtime installation or the complete game launch; those need separate integration tests on each OS.
+Use `pnpm tauri build --debug --no-bundle` for a native compile smoke test without packaging a production release. Automated GitHub Actions workflows are not configured; run checks locally on the supported operating systems. A successful build does not certify Microsoft sign-in, native Java runtime installation or the complete game launch; those need separate integration tests on each OS.
 
 The dependency-free `node scripts/ui-smoke.mjs` checks the new home screen at three viewport sizes, verifying the background, logo, primary action, and four social links without overlap. It checks that Telegram, GitHub, YouTube and Discord open through the Tauri opener using exactly permitted destinations, plus a synthetic Tauri install/pause/resume/deleted-files sequence. Run `pnpm preview` first on `http://127.0.0.1:1421` and provide Chrome through `CHROME_BINARY` if it is not installed at `/opt/google/chrome/chrome`. Screenshots go to the ignored `.qa/screenshots/` directory. The state-to-action decisions are covered by `tests/home-action.test.ts`. These checks never connect to a native installer or download Minecraft.
 
