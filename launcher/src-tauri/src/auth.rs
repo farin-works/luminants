@@ -1012,6 +1012,65 @@ mod tests {
     }
 
     #[test]
+    fn completed_browser_page_shows_verified_profile_without_credentials() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let session = Session {
+                account: Account {
+                    username: "JavaTester".into(),
+                    uuid: "0123456789abcdef0123456789abcdef".into(),
+                    xuid: Some("2535401234567890".into()),
+                },
+                token: "DO_NOT_LEAK_ACCESS_TOKEN".into(),
+                xuid: "2535401234567890".into(),
+                client_id: ID.into(),
+                expires: Instant::now(),
+                refresh_token: Some("DO_NOT_LEAK_REFRESH_TOKEN".into()),
+            };
+            BrowserPage::start(stream).finish(Ok(&session));
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        assert!(response.contains("Transfer-Encoding: chunked"));
+        assert!(response.contains("Content-Security-Policy:"));
+        assert!(response.contains("history.replaceState"));
+        assert!(response.contains("JavaTester"));
+        assert!(response.contains("2535401234567890"));
+        assert!(response.contains("0123456789abcdef0123456789abcdef"));
+        assert!(!response.contains("DO_NOT_LEAK_ACCESS_TOKEN"));
+        assert!(!response.contains("DO_NOT_LEAK_REFRESH_TOKEN"));
+    }
+
+    #[test]
+    fn denied_java_entitlement_gets_a_visible_error_not_a_profile() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            BrowserPage::start(stream).finish(Err(
+                "This Microsoft account does not have Minecraft Java Edition ownership",
+            ));
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        assert!(response.contains("Нет лицензии Java Edition"));
+        assert!(response.contains(r#""ok":false"#));
+        assert!(!response.contains(r#""ok":true"#));
+    }
+
+    #[test]
     fn entitlement_gate_checks_java_not_bedrock() {
         assert!(!entitlement_owns_java(&json!({"items": []})).unwrap());
         assert!(!entitlement_owns_java(&json!({"items": [
