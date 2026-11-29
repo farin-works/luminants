@@ -6,6 +6,7 @@ export const ru = {
   },
   controls: {
     launcher: 'Управление лаунчером',
+    account: 'ПРОФИЛЬ',
     settings: 'Настройки (скоро)',
     minimize: 'Свернуть окно',
     close: 'Закрыть лаунчер',
