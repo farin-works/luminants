@@ -200,9 +200,9 @@ fn oauth_url(client_id: &str, redirect: &str, state: &str, verifier: &str) -> ur
 fn oauth_error(code: &str) -> &'static str {
     match code {
         "access_denied" => "Microsoft sign-in was cancelled or denied",
-        "invalid_client" | "unauthorized_client" | "redirect_uri_mismatch" => {
-            "Microsoft application registration is invalid or the desktop redirect is missing"
-        }
+        "invalid_client" => "Microsoft rejected the desktop client (invalid_client). Check its application ID and native public-client registration in Microsoft Entra",
+        "unauthorized_client" => "Microsoft does not permit this desktop application to sign in (unauthorized_client). Check supported account types and public-client platform in Entra",
+        "redirect_uri_mismatch" => "Microsoft rejected the redirect URI. Register http://localhost:4528/microsoft/callback under Mobile and desktop applications in Entra",
         "invalid_scope" | "consent_required" => {
             "Microsoft application has not been granted the XboxLive.signin permission"
         }
@@ -214,6 +214,42 @@ fn oauth_error(code: &str) -> &'static str {
         }
         _ => "Microsoft authentication was unsuccessful",
     }
+}
+
+/// Microsoft returns structured numeric AADSTS codes for token exchange
+/// failures. Never display its raw error_description: it may contain user,
+/// tenant or request details unrelated to the remedy.
+fn microsoft_error_code(body: &Value) -> Option<u32> {
+    if let Some(code) = body["error_codes"]
+        .as_array()
+        .and_then(|codes| codes.iter().find_map(Value::as_u64))
+        .and_then(|value| u32::try_from(value).ok())
+    {
+        return Some(code);
+    }
+    let description = body["error_description"].as_str()?;
+    let index = description.find("AADSTS")? + "AADSTS".len();
+    let digits: String = description[index..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(8)
+        .collect();
+    if digits.len() < 5 {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn microsoft_error(body: &Value) -> Option<String> {
+    let error = body["error"].as_str()?;
+    let details = match microsoft_error_code(body) {
+        Some(7000218) => "AADSTS7000218: Microsoft requires a client secret because this registration is being treated as a confidential app. Register http://localhost:4528/microsoft/callback as Mobile and desktop applications and enable public client flows in Entra; do not add a client secret to Luminants",
+        Some(50011 | 70004) => "Microsoft rejected the desktop redirect URI (AADSTS50011/70004). Register http://localhost:4528/microsoft/callback under Mobile and desktop applications in Entra",
+        Some(700016) => "AADSTS700016: Microsoft cannot find this application ID in the selected tenant. Check the Application (client) ID and supported Microsoft personal accounts in Entra",
+        Some(7000215) => "AADSTS7000215: Microsoft rejected a client secret. Luminants uses public-client PKCE; verify that the desktop redirect is registered as a native app, without a secret",
+        _ => return Some(oauth_error(error).to_owned()),
+    };
+    Some(details.to_owned())
 }
 
 fn xsts_error(code: u64) -> &'static str {
@@ -231,8 +267,8 @@ fn xsts_error(code: u64) -> &'static str {
 fn response_error(service: Service, status: reqwest::StatusCode, body: &Value) -> String {
     match service {
         Service::Microsoft => {
-            if let Some(code) = body["error"].as_str() {
-                return oauth_error(code).to_owned();
+            if let Some(message) = microsoft_error(body) {
+                return message;
             }
         }
         Service::Xsts => {
@@ -512,28 +548,39 @@ h1{{font-size:clamp(25px,5vw,32px);letter-spacing:-.045em;font-weight:730;line-h
                 "xuid": session.account.xuid.as_deref().unwrap_or("Не предоставлен Xbox Live")
             }),
             Err(error) => {
-                let (title, description) =
-                    if error.contains("does not have Minecraft Java Edition ownership") {
-                        (
-                            "Нет лицензии Java Edition.",
-                            "Для игры требуется Minecraft Java Edition на этом Microsoft-аккаунте.",
+                let (title, description) = if error
+                    .contains("does not have Minecraft Java Edition ownership")
+                {
+                    (
+                        "Нет лицензии Java Edition.",
+                        "Для игры требуется Minecraft Java Edition на этом Microsoft-аккаунте.",
+                    )
+                } else if error.contains("profile not found") {
+                    (
+                        "Профиль Java не найден.",
+                        "Создайте Java-профиль на minecraft.net и повторите вход.",
+                    )
+                } else if error.contains("AADSTS7000218") {
+                    (
+                            "Не настроена регистрация Microsoft.",
+                            "В Microsoft Entra зарегистрируйте адрес возврата в разделе Mobile and desktop applications и включите public client flows.",
                         )
-                    } else if error.contains("profile not found") {
-                        (
-                            "Профиль Java не найден.",
-                            "Создайте Java-профиль на minecraft.net и повторите вход.",
+                } else if error.contains("redirect URI") {
+                    (
+                            "Неверный адрес возврата Microsoft.",
+                            "Проверьте зарегистрированный адрес http://localhost:4528/microsoft/callback в настройках приложения Entra.",
                         )
-                    } else if error.contains("access_denied") || error.contains("cancel") {
-                        (
-                            "Вход отменён.",
-                            "Повторите авторизацию из Luminants Launcher.",
-                        )
-                    } else {
-                        (
-                            "Не удалось завершить вход.",
-                            "Проверьте сообщение об ошибке в лаунчере и повторите попытку.",
-                        )
-                    };
+                } else if error.contains("access_denied") || error.contains("cancel") {
+                    (
+                        "Вход отменён.",
+                        "Повторите авторизацию из Luminants Launcher.",
+                    )
+                } else {
+                    (
+                        "Не удалось завершить вход.",
+                        "Проверьте сообщение об ошибке в лаунчере и повторите попытку.",
+                    )
+                };
                 json!({
                     "ok": false, "badge": "ПРОВЕРКА НЕ ПРОЙДЕНА",
                     "title": title, "description": description,
@@ -1200,6 +1247,55 @@ mod tests {
         let response = json!({"XErr": 2148916238u64});
         let err = response_error(Service::Xsts, reqwest::StatusCode::UNAUTHORIZED, &response);
         assert!(err.contains("child account"));
+    }
+
+    #[test]
+    fn microsoft_token_errors_identify_misconfigured_public_client_without_leaking_details() {
+        let invalid_client = json!({
+            "error": "invalid_client",
+            "error_codes": [7000218],
+            "error_description": "AADSTS7000218: auth detail about user@example.com with access_token=do-not-leak"
+        });
+        let error = response_error(
+            Service::Microsoft,
+            reqwest::StatusCode::BAD_REQUEST,
+            &invalid_client,
+        );
+        assert!(error.contains("AADSTS7000218"));
+        assert!(error.contains("Mobile and desktop applications"));
+        assert!(!error.contains("user@example.com"));
+        assert!(!error.contains("do-not-leak"));
+
+        let missing_redirect = json!({
+            "error": "invalid_client",
+            "error_description": "AADSTS50011: wrong reply URL secret_value=hidden"
+        });
+        let error = response_error(
+            Service::Microsoft,
+            reqwest::StatusCode::BAD_REQUEST,
+            &missing_redirect,
+        );
+        assert!(error.contains("redirect URI"));
+        assert!(!error.contains("secret_value"));
+
+        let wrong_id = json!({ "error": "unauthorized_client", "error_codes": [700016] });
+        assert!(response_error(
+            Service::Microsoft,
+            reqwest::StatusCode::BAD_REQUEST,
+            &wrong_id
+        )
+        .contains("AADSTS700016"));
+        let unknown = json!({
+            "error": "invalid_client",
+            "error_description": "AADSTS799999: sensitive-provider-info"
+        });
+        let error = response_error(
+            Service::Microsoft,
+            reqwest::StatusCode::BAD_REQUEST,
+            &unknown,
+        );
+        assert!(error.contains("invalid_client"));
+        assert!(!error.contains("sensitive-provider-info"));
     }
 
     #[test]

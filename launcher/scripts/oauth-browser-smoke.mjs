@@ -109,6 +109,7 @@ async function buildFixture() {
     '    "success" | "missing-xuid" | "escaped" => page.finish(Ok(&session)),',
     '    "no-license" => page.finish(Err("This Microsoft account does not have Minecraft Java Edition ownership")),',
     '    "no-profile" => page.finish(Err("Minecraft profile not found")),',
+    '    "registration" => page.finish(Err("AADSTS7000218: Microsoft requires a client secret for this registration")),',
     '    "cancelled" => page.finish(Err("access_denied")),',
     '    "failure" => page.finish(Err("SYNTHETIC_PROVIDER_ERROR")),',
     '    _ => panic!("unknown scenario"),',
@@ -153,6 +154,7 @@ async function inspect(state, width, height, scenario, port) {
     const titles = {
       'no-license': /Нет лицензии Java Edition/,
       'no-profile': /Профиль Java не найден/,
+      'registration': /Не настроена регистрация Microsoft/,
       'cancelled': /Вход отменён/,
       'failure': /Не удалось завершить вход/,
     };
@@ -171,7 +173,7 @@ try {
   const binary = await buildFixture();
   await mkdir(shots, { recursive: true });
   chrome = spawn(process.env.CHROME_BINARY || '/opt/google/chrome/chrome', [
-    '--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run',
+    '--headless=new', '--disable-gpu', '--disable-extensions', '--disable-dev-shm-usage', '--no-first-run',
     '--no-default-browser-check', '--remote-debugging-port=0', '--user-data-dir=' + profile,
     'about:blank',
   ], { stdio: 'ignore' });
@@ -213,7 +215,7 @@ try {
     ['success', 1280, 760], ['success', 390, 844], ['success', 320, 568],
     ['no-license', 1280, 760], ['no-license', 390, 844],
     ['missing-xuid', 390, 844], ['no-profile', 390, 844],
-    ['cancelled', 390, 844], ['failure', 390, 844], ['escaped', 390, 844],
+    ['cancelled', 390, 844], ['failure', 390, 844], ['registration', 390, 844], ['escaped', 390, 844],
   ];
   for (const [scenario, width, height] of scenarios) {
     fixture = spawn(binary, [scenario], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -237,7 +239,11 @@ try {
     console.log('PASS ' + scenario + ' ' + width + 'x' + height + ': streamed result, clean URL, visible state, no horizontal overflow; content ' + view.scrollHeight + 'px');
   }
   assert.deepEqual(exceptions, [], 'Browser runtime or CSP errors');
-  assert(requests.every(url => url.startsWith('http://127.0.0.1:') || url === 'about:blank'), 'Unexpected external browser request');
+  // Chrome may inject bundled chrome-extension:// scripts even with a fresh
+  // profile; those are browser-internal resources, not network requests made
+  // by the OAuth result page. Reject all non-loopback HTTP(S) traffic.
+  const externalNetwork = requests.filter(url => /^https?:\/\//.test(url) && !url.startsWith('http://127.0.0.1:'));
+  assert.deepEqual(externalNetwork, [], 'Unexpected external HTTP(S) browser request');
   console.log('PASS all ' + scenarios.length + ' OAuth browser scenarios; screenshots in .qa/screenshots/oauth-*.png');
 } catch (error) {
   console.error('FAIL OAuth browser smoke:', error.message);

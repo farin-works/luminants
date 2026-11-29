@@ -3,6 +3,7 @@ import type { LauncherAccount } from './launcher';
 export type AccountView = {
   licensed: boolean;
   missingLicense: boolean;
+  registrationError: boolean;
   username: string | null;
   uuid: string | null;
   xuid: string | null;
@@ -22,6 +23,8 @@ export function accountView(account: LauncherAccount | null, notice: string | nu
     licensed,
     missingLicense: !licensed && typeof notice === 'string'
       && notice.includes('does not have Minecraft Java Edition ownership'),
+    registrationError: !licensed && typeof notice === 'string'
+      && /AADSTS7000218|AADSTS700016|AADSTS50011|AADSTS70004|\binvalid_client\b|\bunauthorized_client\b|redirect URI/.test(notice),
     username,
     uuid,
     xuid,

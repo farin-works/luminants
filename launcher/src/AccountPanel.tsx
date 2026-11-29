@@ -45,10 +45,10 @@ export function AccountPanel({
           </div>
           <div className="account-panel__name">
             <span className="account-panel__eyebrow">MINECRAFT JAVA EDITION</span>
-            <h2 id="account-heading">{profile.licensed ? profile.username : 'Аккаунт Minecraft'}</h2>
+            <h2 id="account-heading">{profile.licensed ? profile.username : profile.registrationError ? 'Ошибка Microsoft' : 'Аккаунт Minecraft'}</h2>
             <span className={'account-panel__status ' + (profile.licensed ? 'account-panel__status--verified' : 'account-panel__status--unverified')}>
               {profile.licensed && <BadgeCheck size={15} aria-hidden="true" />}
-              {profile.licensed ? 'Лицензия подтверждена' : profile.missingLicense ? 'Java Edition не приобретена' : 'Не авторизован'}
+              {profile.licensed ? 'Лицензия подтверждена' : profile.missingLicense ? 'Java Edition не приобретена' : profile.registrationError ? 'Ошибка настройки приложения' : 'Не авторизован'}
             </span>
           </div>
         </div>
@@ -72,6 +72,8 @@ export function AccountPanel({
           <div className="account-panel__empty">
             <p>{profile.missingLicense
               ? 'Microsoft-аккаунт подтверждён, но право на Minecraft Java Edition отсутствует. Для запуска нужна действующая лицензия.'
+              : profile.registrationError
+                ? 'Microsoft отклонил регистрацию лаунчера. Владельцу приложения необходимо проверить тип Mobile and desktop applications, адрес возврата и разрешение public client flows в Microsoft Entra.'
               : 'Войдите через Microsoft. После проверки лицензии здесь появятся ник, UUID и XUID вашего Java-профиля.'}</p>
             {notice && !profile.missingLicense && (
               <p className="account-panel__warning" role="alert">Проверка не завершена. Подробности: {notice}</p>
