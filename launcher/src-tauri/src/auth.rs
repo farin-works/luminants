@@ -36,6 +36,9 @@ const MAX_CALLBACK: usize = 8192;
 pub struct Account {
     pub username: String,
     pub uuid: String,
+    /// Verified Xbox identifier, if the service included one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xuid: Option<String>,
 }
 
 /// Credentials remain in the native Rust process, never in the serialized
@@ -425,6 +428,123 @@ fn reply(stream: &mut TcpStream, status: u16, message: &str) {
     let _ = stream.flush();
 }
 
+
+/// This response is kept open while native code verifies Microsoft, Xbox and
+/// Minecraft. Nothing here exposes the authorization code or access tokens.
+struct BrowserPage {
+    stream: TcpStream,
+    nonce: String,
+}
+
+impl BrowserPage {
+    fn send_chunk(&mut self, body: &str) -> std::io::Result<()> {
+        self.stream
+            .write_all(format!("{:X}\r\n", body.len()).as_bytes())?;
+        self.stream.write_all(body.as_bytes())?;
+        self.stream.write_all(b"\r\n")?;
+        self.stream.flush()
+    }
+
+    fn start(mut stream: TcpStream) -> Self {
+        let nonce = random_verifier();
+        let csp = format!(
+            "default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Transfer-Encoding: chunked\r\nCache-Control: no-store\r\n\
+             Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
+             X-Frame-Options: DENY\r\nContent-Security-Policy: {csp}\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.write_all(header.as_bytes());
+        let mut page = Self { stream, nonce };
+        let first = format!(
+            r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#101014"><title>LUMINANTS · Microsoft</title>
+<style nonce="{nonce}">
+:root{{color-scheme:dark;font-family:Inter,"Segoe UI",system-ui,sans-serif;background:#090b10;color:#f3f5f8}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px;background:radial-gradient(ellipse at 85% 15%,#2c1520 0,transparent 42%),#090b10}}
+.shell{{width:min(100%,520px);border:1px solid #343944;background:linear-gradient(155deg,#1a1c25,#111319 68%);box-shadow:0 32px 100px #0009;padding:36px 38px 32px;position:relative}}
+.shell:before{{content:"";position:absolute;left:-1px;top:0;width:56px;height:3px;background:#ff0058}}
+.brand{{font-weight:850;letter-spacing:.2em;font-size:14px}}.brand b{{color:#ff0058}}.meta{{font-size:10px;color:#a1a8b6;letter-spacing:.2em;margin-top:7px}}
+.state{{display:inline-flex;align-items:center;gap:10px;border:1px solid #464a53;padding:8px 11px;margin-top:34px;font-size:11px;font-weight:750;letter-spacing:.1em;color:#e3e6ed}}
+.pulse{{height:8px;width:8px;border:2px solid #ff0058;border-radius:50%;animation:orbit 1.1s linear infinite;border-top-color:transparent}}@keyframes orbit{{to{{transform:rotate(360deg)}}}}
+h1{{font-size:clamp(25px,5vw,32px);letter-spacing:-.045em;font-weight:730;line-height:1.14;margin:20px 0 11px}}
+.description{{line-height:1.55;color:#b8bec8;font-size:14px;margin:0 0 18px}}.identity{{padding:18px 0;border-top:1px solid #343944;margin-top:22px}}
+.nickname{{font-size:25px;font-weight:800;letter-spacing:-.04em;overflow-wrap:anywhere}}.identity small{{display:block;color:#9ca4b4;margin-bottom:5px;letter-spacing:.1em;font-size:10px;font-weight:700}}
+.grid{{display:grid;grid-template-columns:minmax(0,1fr);gap:15px;margin-top:22px}}
+.value{{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#e0e4ee;user-select:text;overflow-wrap:anywhere}}
+.footer{{font-size:12px;border-top:1px solid #343944;padding-top:20px;margin-top:26px;color:#9299a8;line-height:1.55}}
+[data-result="success"] .state{{color:#b8f1d3;border-color:#396756}}[data-result="success"] .pulse{{border:0;background:#57d39a;animation:none}}
+[data-result="error"] .state{{color:#ffb9cb;border-color:#773e54}}[data-result="error"] .pulse{{border:0;background:#ff0058;animation:none}}
+[hidden]{{display:none!important}}@media(max-width:480px){{.shell{{padding:29px 25px}}}}@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
+</style></head><body><main class="shell" id="result" data-result="checking" aria-live="polite"><header><div class="brand"><b>◢</b> LUMINANTS</div><div class="meta">MICROSOFT · JAVA EDITION</div></header>
+<div class="state"><span class="pulse" aria-hidden="true"></span><span id="badge">ПРОВЕРКА АККАУНТА</span></div>
+<h1 id="title">Почти готово.</h1><p class="description" id="description">Microsoft подтвердил вход. Проверяем Xbox Live, лицензию Java Edition и профиль Minecraft.</p>
+<section class="identity" id="profile" hidden><small>ИГРОВОЙ ПРОФИЛЬ</small><div class="nickname" id="nickname"></div><div class="grid"><div><small>MINECRAFT UUID</small><div class="value" id="uuid"></div></div><div><small>XBOX XUID</small><div class="value" id="xuid"></div></div><div><small>ЛИЦЕНЗИЯ</small><div class="value">Minecraft Java Edition · подтверждена</div></div></div></section>
+<footer class="footer">После завершения проверки вернитесь в Luminants Launcher. Эта страница не сохраняет токены и данные входа.</footer></main>
+<script nonce="{nonce}">history.replaceState(null,"","/microsoft/callback");</script>"##,
+            nonce = page.nonce
+        );
+        let _ = page.send_chunk(&first);
+        page
+    }
+
+    fn finish(mut self, outcome: Result<&Session, &str>) {
+        let info = match outcome {
+            Ok(session) => json!({
+                "ok": true,
+                "badge": "JAVA EDITION · ПОДТВЕРЖДЕНО",
+                "title": "Вход выполнен.",
+                "description": "Лицензия подтверждена. Ваш профиль Minecraft готов к игре.",
+                "name": session.account.username,
+                "uuid": session.account.uuid,
+                "xuid": session.account.xuid.as_deref().unwrap_or("Не предоставлен Xbox Live")
+            }),
+            Err(error) => {
+                let (title, description) =
+                    if error.contains("does not have Minecraft Java Edition ownership") {
+                        ("Нет лицензии Java Edition.", "Для игры требуется Minecraft Java Edition на этом Microsoft-аккаунте.")
+                    } else if error.contains("profile not found") {
+                        ("Профиль Java не найден.", "Создайте Java-профиль на minecraft.net и повторите вход.")
+                    } else if error.contains("access_denied") || error.contains("cancel") {
+                        ("Вход отменён.", "Повторите авторизацию из Luminants Launcher.")
+                    } else {
+                        ("Не удалось завершить вход.", "Проверьте сообщение об ошибке в лаунчере и повторите попытку.")
+                    };
+                json!({
+                    "ok": false, "badge": "ПРОВЕРКА НЕ ПРОЙДЕНА",
+                    "title": title, "description": description,
+                    "name": "", "uuid": "", "xuid": ""
+                })
+            }
+        };
+        // External data appears only as textContent, never as executable code
+        // or HTML. Escaping < prevents closing the inline script element.
+        let data = info
+            .to_string()
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026");
+        let end = format!(
+            r#"<script nonce="{nonce}">(()=>{{
+const data={data};
+const text=(id,value)=>{{document.getElementById(id).textContent=value;}};
+document.getElementById("result").dataset.result=data.ok?"success":"error";
+text("badge",data.badge);text("title",data.title);text("description",data.description);
+document.getElementById("profile").hidden=!data.ok;
+if(data.ok){{text("nickname",data.name);text("uuid",data.uuid);text("xuid",data.xuid);}}
+}})();</script></body></html>"#,
+            nonce = self.nonce
+        );
+        let _ = self.send_chunk(&end);
+        let _ = self.stream.write_all(b"0\r\n\r\n");
+        let _ = self.stream.flush();
+    }
+}
+
 fn callback_request(stream: &mut TcpStream) -> std::io::Result<String> {
     let deadline = Instant::now() + Duration::from_secs(2);
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -463,7 +583,11 @@ fn callback_request(stream: &mut TcpStream) -> std::io::Result<String> {
     ))
 }
 
-fn wait_for_code(listener: TcpListener, redirect: url::Url, state: String) -> Res<String> {
+fn wait_for_code(
+    listener: TcpListener,
+    redirect: url::Url,
+    state: String,
+) -> Res<(String, BrowserPage)> {
     listener
         .set_nonblocking(true)
         .map_err(|_| "Could not initialize local sign-in listener")?;
@@ -484,24 +608,14 @@ fn wait_for_code(listener: TcpListener, redirect: url::Url, state: String) -> Re
                 };
                 match parse_callback(&request, &host, redirect.path(), &state) {
                     Callback::Reject(status) => {
-                        reply(
-                            &mut stream,
-                            status,
-                            "Unexpected Microsoft sign-in callback.",
-                        );
+                        reply(&mut stream, status, "Unexpected Microsoft sign-in callback.");
                     }
-                    Callback::Done(result) => {
-                        let success = result.is_ok();
-                        reply(
-                            &mut stream,
-                            if success { 200 } else { 400 },
-                            if success {
-                                "Microsoft authorization received. Return to Luminants to finish Minecraft verification."
-                            } else {
-                                "Microsoft sign-in was unsuccessful. Return to Luminants."
-                            },
-                        );
-                        return result;
+                    Callback::Done(Ok(code)) => {
+                        return Ok((code, BrowserPage::start(stream)));
+                    }
+                    Callback::Done(Err(error)) => {
+                        BrowserPage::start(stream).finish(Err(&error));
+                        return Err(error);
                     }
                 }
             }
@@ -642,17 +756,24 @@ async fn minecraft_session(
     {
         return Err("Minecraft profile returned an invalid username or UUID".into());
     }
+    let xuid = claims["xid"]
+            .as_str()
+            .or_else(|| xbl["DisplayClaims"]["xui"][0]["xid"].as_str())
+            .unwrap_or("")
+            .to_owned();
+    let display_xuid = if !xuid.is_empty() && xuid.bytes().all(|byte| byte.is_ascii_digit()) {
+        Some(xuid.clone())
+    } else {
+        None
+    };
     Ok(Session {
         account: Account {
             username: username.to_owned(),
             uuid: uuid.to_owned(),
+            xuid: display_xuid,
         },
         token,
-        xuid: claims["xid"]
-            .as_str()
-            .or_else(|| xbl["DisplayClaims"]["xui"][0]["xid"].as_str())
-            .unwrap_or("")
-            .to_owned(),
+        xuid,
         client_id: client_id.to_owned(),
         expires: issued_at + Duration::from_secs(lifetime.saturating_sub(60)),
         refresh_token: microsoft
@@ -704,14 +825,18 @@ pub async fn login_with_client_id(
         .map_err(|_| "Unable to open the system browser for Microsoft sign-in")?;
 
     let callback_redirect = redirect.clone();
-    let code =
+    let (code, page) =
         tokio::task::spawn_blocking(move || wait_for_code(listener, callback_redirect, state))
             .await
             .map_err(|_| "Local Microsoft sign-in listener failed")??;
-    let microsoft = exchange_code(&client, client_id, &code, redirect.as_str(), &verifier).await?;
-    let session = minecraft_session(&client, client_id, microsoft, None).await?;
-    persist_session(&session).await?;
-    Ok(session)
+    let result: Res<Session> = async {
+        let microsoft = exchange_code(&client, client_id, &code, redirect.as_str(), &verifier).await?;
+        let session = minecraft_session(&client, client_id, microsoft, None).await?;
+        persist_session(&session).await?;
+        Ok(session)
+    }.await;
+    page.finish(result.as_ref().map_err(String::as_str));
+    result
 }
 
 fn saved_refresh(session: &Session) -> Res<SavedRefresh> {
@@ -970,6 +1095,7 @@ mod tests {
             account: Account {
                 username: "Fixture".into(),
                 uuid: uuid.to_ascii_uppercase(),
+                xuid: None,
             },
             token: "fixture-access".into(),
             xuid: "fixture-xuid".into(),
