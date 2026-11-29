@@ -4,6 +4,7 @@ export type AccountView = {
   licensed: boolean;
   missingLicense: boolean;
   registrationError: boolean;
+  minecraftAccessDenied: boolean;
   username: string | null;
   uuid: string | null;
   xuid: string | null;
@@ -25,6 +26,8 @@ export function accountView(account: LauncherAccount | null, notice: string | nu
       && notice.includes('does not have Minecraft Java Edition ownership'),
     registrationError: !licensed && typeof notice === 'string'
       && /AADSTS7000218|AADSTS700016|AADSTS50011|AADSTS70004|\binvalid_client\b|\bunauthorized_client\b|redirect URI/.test(notice),
+    minecraftAccessDenied: !licensed && typeof notice === 'string'
+      && /Invalid app registration|Minecraft authentication rejected \(HTTP 403\)/.test(notice),
     username,
     uuid,
     xuid,

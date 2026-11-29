@@ -110,6 +110,8 @@ async function buildFixture() {
     '    "no-license" => page.finish(Err("This Microsoft account does not have Minecraft Java Edition ownership")),',
     '    "no-profile" => page.finish(Err("Minecraft profile not found")),',
     '    "registration" => page.finish(Err("AADSTS7000218: Microsoft requires a client secret for this registration")),',
+    '    "app-not-approved" => page.finish(Err("Minecraft Services rejected the Luminants Client ID (HTTP 403: Invalid app registration)")),',
+    '    "suspended" => page.finish(Err("Minecraft Services reported ACCOUNT_SUSPENDED (HTTP 403)")),',
     '    "cancelled" => page.finish(Err("access_denied")),',
     '    "failure" => page.finish(Err("SYNTHETIC_PROVIDER_ERROR")),',
     '    _ => panic!("unknown scenario"),',
@@ -155,6 +157,8 @@ async function inspect(state, width, height, scenario, port) {
       'no-license': /Нет лицензии Java Edition/,
       'no-profile': /Профиль Java не найден/,
       'registration': /Не настроена регистрация Microsoft/,
+      'app-not-approved': /Доступ Luminants к Minecraft Services отклонён/,
+      'suspended': /Minecraft ограничил доступ аккаунта/,
       'cancelled': /Вход отменён/,
       'failure': /Не удалось завершить вход/,
     };
@@ -215,7 +219,9 @@ try {
     ['success', 1280, 760], ['success', 390, 844], ['success', 320, 568],
     ['no-license', 1280, 760], ['no-license', 390, 844],
     ['missing-xuid', 390, 844], ['no-profile', 390, 844],
-    ['cancelled', 390, 844], ['failure', 390, 844], ['registration', 390, 844], ['escaped', 390, 844],
+    ['cancelled', 390, 844], ['failure', 390, 844], ['registration', 390, 844],
+    ['app-not-approved', 1280, 760], ['app-not-approved', 390, 844],
+    ['suspended', 390, 844], ['escaped', 390, 844],
   ];
   for (const [scenario, width, height] of scenarios) {
     fixture = spawn(binary, [scenario], { stdio: ['pipe', 'pipe', 'inherit'] });

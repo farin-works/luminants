@@ -280,8 +280,22 @@ fn response_error(service: Service, status: reqwest::StatusCode, body: &Value) -
             }
         }
         Service::Minecraft if status == reqwest::StatusCode::FORBIDDEN => {
-            return "Minecraft services rejected this application (HTTP 403).                     The Microsoft client ID may require Minecraft application approval"
-                .into();
+            // HTTP 403 occurs before Java ownership checks. The Minecraft API
+            // may reject an unapproved app ID or suspend a player account.
+            // Interpret only known safe error markers; do not expose arbitrary
+            // provider errorMessage values, URLs or identity/token data.
+            if body["details"]["reason"].as_str() == Some("ACCOUNT_SUSPENDED") {
+                return "Minecraft Services reported ACCOUNT_SUSPENDED (HTTP 403). Check your Minecraft account status with official Minecraft Support; ownership was not checked".into();
+            }
+            let invalid_app = body["errorMessage"].as_str().is_some_and(|message| {
+                message
+                    .to_ascii_lowercase()
+                    .contains("invalid app registration")
+            });
+            if invalid_app {
+                return "Minecraft Services rejected the Luminants Client ID (HTTP 403: Invalid app registration). Mojang must approve the app for Java Edition game-service API access; your Minecraft ownership has not been checked. AppID review: https://aka.ms/mce-reviewappid".into();
+            }
+            return "Minecraft authentication rejected (HTTP 403) after Xbox XSTS, before checking Java Edition ownership. The service did not identify whether the app or account was restricted".into();
         }
         Service::Entitlements if status == reqwest::StatusCode::UNAUTHORIZED => {
             return "Minecraft token has expired; sign in again".into();
@@ -559,6 +573,21 @@ h1{{font-size:clamp(25px,5vw,32px);letter-spacing:-.045em;font-weight:730;line-h
                     (
                         "Профиль Java не найден.",
                         "Создайте Java-профиль на minecraft.net и повторите вход.",
+                    )
+                } else if error.contains("Invalid app registration") {
+                    (
+                        "Доступ Luminants к Minecraft Services отклонён.",
+                        "Xbox-проверка прошла, но Minecraft Services не принял Client ID лаунчера. Лицензия игрока ещё не проверялась. Разработчику необходимо получить разрешение AppID у Mojang.",
+                    )
+                } else if error.contains("ACCOUNT_SUSPENDED") {
+                    (
+                        "Minecraft ограничил доступ аккаунта.",
+                        "Minecraft Services сообщил об ограничении аккаунта. Проверьте его статус через официальную поддержку Minecraft.",
+                    )
+                } else if error.contains("Minecraft authentication rejected (HTTP 403)") {
+                    (
+                        "Minecraft Services отклонил запрос.",
+                        "Проверка Xbox прошла, но Minecraft Services вернул HTTP 403. Лицензия Java Edition ещё не проверялась; причина отказа не уточнена.",
                     )
                 } else if error.contains("AADSTS7000218") {
                     (
@@ -1247,6 +1276,37 @@ mod tests {
         let response = json!({"XErr": 2148916238u64});
         let err = response_error(Service::Xsts, reqwest::StatusCode::UNAUTHORIZED, &response);
         assert!(err.contains("child account"));
+    }
+
+    #[test]
+    fn minecraft_403_distinguishes_unapproved_app_from_account_suspension() {
+        let status = reqwest::StatusCode::FORBIDDEN;
+        let app_denied = json!({
+            "path": "/authentication/login_with_xbox",
+            "errorMessage": "Invalid app registration, see https://aka.ms/AppRegInfo for more information"
+        });
+        let error = response_error(Service::Minecraft, status, &app_denied);
+        assert!(error.contains("Invalid app registration"));
+        assert!(error.contains("ownership has not been checked"));
+        assert!(error.contains("mce-reviewappid"));
+
+        let suspended = json!({
+            "details": {"reason": "ACCOUNT_SUSPENDED"},
+            "errorMessage": "Your account has been suspended"
+        });
+        let error = response_error(Service::Minecraft, status, &suspended);
+        assert!(error.contains("ACCOUNT_SUSPENDED"));
+        assert!(!error.contains("Invalid app registration"));
+        assert!(!error.contains("mce-reviewappid"));
+
+        let other = json!({
+            "errorMessage": "user=jane@example.com secret_token=sensitive"
+        });
+        let error = response_error(Service::Minecraft, status, &other);
+        assert!(error.contains("HTTP 403"));
+        assert!(error.contains("did not identify"));
+        assert!(!error.contains("jane@example.com"));
+        assert!(!error.contains("secret_token"));
     }
 
     #[test]
