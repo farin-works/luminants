@@ -18,7 +18,7 @@ python3 -m unittest discover -s tests -v
 pnpm tauri build --debug --no-bundle
 ```
 
-The debug executable is `src-tauri/target/debug/luminants-launcher` when no alternate Cargo target directory is configured. For production bundles, provide the real public configuration as described below and run:
+The debug executable is `src-tauri/target/debug/luminants-launcher` when no alternate Cargo target directory is configured. For production bundles, review the bundled configuration and run:
 
 ```bash
 pnpm tauri build --bundles deb,appimage
@@ -26,7 +26,7 @@ pnpm tauri build --bundles deb,appimage
 
 Artifacts are normally under `src-tauri/target/release/bundle/deb/` and `appimage/`. The runtime needs WebKitGTK support. Test on supported distributions; an AppImage does not guarantee every desktop or libc combination works.
 
-For an isolated HTTP-only mock server use `./scripts/mock_data.sh --serve-only` (set `LUMINANTS_MOCK_PORT` or `LUMINANTS_MOCK_FIXTURE` as needed). Without the flag the script starts Tauri dev. Neither mode is a production package test.
+The launcher runs directly with `pnpm tauri dev`, using the bundled manifest without a mock HTTP server. Offline fixture tests are separate from native startup.
 
 ## Windows (Windows 10/11 x64)
 
@@ -44,7 +44,7 @@ Pop-Location
 pnpm tauri build --debug --no-bundle
 ```
 
-The debug executable is `src-tauri\target\debug\luminants-launcher.exe`. For production bundles, set the real public configuration first, then run:
+The debug executable is `src-tauri\target\debug\luminants-launcher.exe`. For production bundles, review the bundled configuration first, then run:
 
 ```powershell
 pnpm tauri build --bundles nsis,msi
@@ -52,19 +52,12 @@ pnpm tauri build --bundles nsis,msi
 
 Outputs are normally under `src-tauri\target\release\bundle\nsis\` and `msi\`. The MSI build requires WiX and enabled VBScript support if requested by Tauri; NSIS requires the Tauri NSIS tooling. Follow the [Windows installer guide](https://v2.tauri.app/distribute/windows-installer/) for host prerequisites. Code signing and installer reputation are separate from manifest signature verification.
 
-For an HTTP-only mock server run `powershell -NoProfile -File scripts/mock_data.ps1 -ServeOnly` from the project root (or `pwsh -NoProfile -File scripts/mock_data.ps1 -ServeOnly`). The wrapper returns the Python supervisor's exit status. Windows execution and packaging have not been verified on this Linux host.
+The launcher runs directly with `pnpm tauri dev` on Windows as well. Windows execution and packaging have not been verified on this Linux host.
 
-## Release configuration and startup
+## Bundled configuration and startup
 
-Before building production bundles, export the following **public** values in the build environment (shell `export NAME=value` on Linux, `$env:NAME = 'value'` on Windows):
+The sole game manifest is [`src/assets/manifest.json`](../src/assets/manifest.json). The Rust binary embeds its bytes at compile time. The home artwork is `src/assets/bg.webp`, bundled by Vite. No runtime environment variable, remote manifest service or detached manifest-signature headers are needed. Bundled CDN hostname allowlists and per-mod hash pins are part of the JSON and validated by Rust.
 
-| Variable | Required value |
-| --- | --- |
-| `LUMINANTS_MANIFEST_PUBLIC_KEYS` | Real trusted key IDs and 64-hex Ed25519 public keys, e.g. `key-id=<public-key>`, comma separated for rotation. |
-| `LUMINANTS_ASSET_HOSTS` | Comma-separated approved HTTPS background/resource-pack host names; no wildcard. |
+Edit and review the configuration, increment the game release revision when its content changes, run `python3 scripts/verify_remote_pins.py` (metadata only), `python3 scripts/generate_fixtures.py` and all tests. Rebuild and distribute the updated app. The repository does not implement an automatic desktop updater; a secure, preferably signed, distribution/update channel is a separate release requirement. See [bundled configuration](bundled-manifest.md) and [acceptance tests](verification.md).
 
-Use actual approved values, never the illustrative placeholders. Changing embedded configuration warrants a clean native rebuild if Cargo has not invalidated the old build. The private signing key must stay in isolated release infrastructure; it is not needed to compile or bundle the launcher. See [manifest signing](manifest-signing.md) for signing the exact response bytes, headers, positive monotonic `revisionNumber`, and staged key rotation.
-
-`LUMINANTS_DATA` is a **runtime** variable; the package does not embed a default manifest URL. Configure the real HTTPS endpoint in the installed process environment. For example, after setting `LUMINANTS_DATA` to your actual release URL, start the installed launcher from that shell (Linux `luminants-launcher` if installed on PATH, or execute the AppImage; Windows invoke the installed `.exe` by its full path with PowerShell `&`). A desktop shortcut or Start menu launch must inherit the configured environment; configuring it only in a build shell is insufficient. Packaging by itself does not provision this environment for end users. A release distribution must provide a documented launch configuration or a trusted deployment mechanism.
-
-Before publishing any artifact, run the metadata-only `python3 scripts/verify_remote_pins.py` (Windows: `python scripts/verify_remote_pins.py`), review all pins and the release manifest, sign the exact deployed bytes, verify the signed response, and complete both-platform [acceptance tests](verification.md). No account configuration is required in the launcher. The planned Luminants Fabric Mod must implement and verify in-game authentication and ownership before releasing the full client for authenticated play. Offline and debug compile checks do not certify a Windows package, Linux production bundle, code signing, approved production endpoint or full game launch.
+Never publish an executable bundle as release-ready based only on debug builds or metadata tests: Windows and Linux native execution, Minecraft installation, real Java runtime acquisition, game launch and the planned in-game authorization must be tested separately.
