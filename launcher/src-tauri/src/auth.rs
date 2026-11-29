@@ -481,12 +481,12 @@ impl BrowserPage {
 h1{{font-size:clamp(25px,5vw,32px);letter-spacing:-.045em;font-weight:730;line-height:1.14;margin:20px 0 11px}}
 .description{{line-height:1.55;color:#b8bec8;font-size:14px;margin:0 0 18px}}.identity{{padding:22px 0 0;border-top:1px solid #343944;margin-top:22px}}
 .nickname{{font-size:25px;font-weight:800;letter-spacing:-.04em;overflow-wrap:anywhere}}.identity small{{display:block;color:#9ca4b4;margin-bottom:5px;letter-spacing:.1em;font-size:10px;font-weight:700}}
-.grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:19px 15px;margin-top:23px}}.grid>div:last-child{{grid-column:1/-1}}
+.grid{{display:grid;grid-template-columns:minmax(0,1fr);gap:17px;margin-top:23px}}
 .value{{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#e0e4ee;user-select:text;overflow-wrap:anywhere}}
 .footer{{font-size:12px;border-top:1px solid #343944;padding-top:20px;margin-top:26px;color:#9299a8;line-height:1.55}}
 [data-result="success"] .state{{color:#b8f1d3;border-color:#396756}}[data-result="success"] .pulse{{border:0;background:#57d39a;animation:none}}
 [data-result="error"] .state{{color:#ffb9cb;border-color:#773e54}}[data-result="error"] .pulse{{border:0;background:#ff0058;animation:none}}
-[hidden]{{display:none!important}}@media(max-width:480px){{.shell{{padding:29px 25px}}.grid{{grid-template-columns:minmax(0,1fr)}}}}@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
+[hidden]{{display:none!important}}@media(max-width:480px){{.shell{{padding:29px 25px}}}}@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
 </style></head><body><main class="shell" id="result" data-result="checking" aria-live="polite"><header><div class="brand">{logo}</div><div class="meta">MICROSOFT · JAVA EDITION</div></header>
 <div class="state"><span class="pulse" aria-hidden="true"></span><span id="badge">ПРОВЕРКА АККАУНТА</span></div>
 <h1 id="title">Почти готово.</h1><p class="description" id="description">Microsoft подтвердил вход. Проверяем Xbox Live, лицензию Java Edition и профиль Minecraft.</p>
