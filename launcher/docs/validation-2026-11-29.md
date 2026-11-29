@@ -1,6 +1,6 @@
 # Luminants Launcher — local validation on 2026-11-29
 
-This is a development checkpoint. It does **not** claim that a licensed Minecraft client has been installed or launched.
+This is a historical development checkpoint from before the desktop launcher authentication removal. Its account-related observations and test counts describe the earlier implementation only. See [current verification](verification.md) for the present scope and release gates. It does **not** claim that a licensed Minecraft client has been installed or launched.
 
 ## Completed checks (Linux x86_64)
 

@@ -4,7 +4,7 @@ Native Minecraft Java Edition launcher for the managed Luminants PvP client. Thi
 
 **Stack:** Tauri 2, Rust, React, TypeScript and Vite. Target environments: Windows x64 and Linux x64. The managed game configuration currently pins **Minecraft Java 26.2, Fabric 0.20.1 and Java 25**. The current frontend consists of one minimal home screen with a bundled background and Russian strings in `src/i18n/ru.ts`.
 
-Luminants Launcher is independent fan software. Minecraft, Mojang and Microsoft are the property of their respective owners. A valid Minecraft Java Edition license is required; the launcher does not provide unauthorized access.
+Luminants Launcher is independent fan software. Minecraft, Mojang and Microsoft are the property of their respective owners. A valid Minecraft Java Edition license is required to use the platform. The launcher manages downloads, integrity verification, repair and local game bootstrap with an isolated local identifier and no Minecraft access token. Account authentication and ownership verification belong in the planned Luminants Fabric Mod and its backend; this integration has not yet been implemented. Local process startup does not establish a verified player identity or license. Online authentication is unavailable without the mod, and servers requiring official online-mode session validation may reject the connection. The full client must not be distributed as ready for authenticated play until the mod implements and verifies these checks.
 
 ## Development
 
@@ -24,9 +24,7 @@ pnpm install --frozen-lockfile
 ./scripts/mock_data.ps1
 ```
 
-For Microsoft sign-in, copy `.env.example` to a local Git-ignored `.env` and fill in the registered **public** application ID. The mock scripts export only the two public OAuth configuration values. Follow [Microsoft app registration](docs/microsoft-app-registration.md) for the exact native redirect, required scopes and account types. Never put a client secret or a player token in `.env`.
-
-The native backend stores only the Microsoft refresh token and its bound client ID and Minecraft UUID in Linux Secret Service or Windows Credential Manager. Access tokens remain in native memory; the frontend receives profile metadata only. On startup the backend refreshes and revalidates the saved account. No plaintext storage fallback exists. An unavailable or locked vault may prevent sign-in or recovery; logout requires successful removal of the saved entry. Real vault and OAuth end-to-end tests remain release gates.
+No account configuration is required for launcher development. The mock scripts do not load local `.env` files or pass obsolete account configuration to the build subprocess. See [legacy account cleanup](docs/verification.md#legacy-account-cleanup) if you used an older launcher.
 
 The mock helper starts a local HTTP service on port `8765`, exports **`LUMINANTS_DATA=http://127.0.0.1:8765/manifest.json`** for the child Tauri process, and shuts the service down at exit. The same variable must be provided for an ordinary desktop launch; there is no hardcoded fallback URL.
 
@@ -56,7 +54,7 @@ python3 scripts/inspect_installation.py --game-dir "$LUMINANTS_GAME_DIR" \
   --before-user-packs /path/outside/game/user-packs-before.json
 ```
 
-This is a read-only file audit, **not** a substitute for signature verification, Microsoft ownership, successful Minecraft startup or a real game E2E test. Its unit tests contain deliberately synthetic data.
+This is a read-only file audit, **not** a substitute for signature verification, successful Minecraft startup or the future in-game ownership verification. Its unit tests contain deliberately synthetic data.
 
 ## Verification
 
@@ -68,15 +66,13 @@ cd src-tauri
 cargo test --locked
 ```
 
-Use `pnpm tauri build --debug --no-bundle` for a native compile smoke test without packaging a production release. Automated GitHub Actions workflows are not configured; run checks locally on the supported operating systems. A successful build does not certify Microsoft sign-in, native Java runtime installation or the complete game launch; those need separate integration tests on each OS.
+Use `pnpm tauri build --debug --no-bundle` for a native compile smoke test without packaging a production release. Automated GitHub Actions workflows are not configured; run checks locally on the supported operating systems. A successful build does not certify native Java runtime installation or the complete game launch; those need separate integration tests on each OS.
 
-The dependency-free `node scripts/ui-smoke.mjs` checks the new home screen at three viewport sizes, verifying the background, logo, primary action, and four social links without overlap. It checks that Telegram, GitHub, YouTube and Discord open through the Tauri opener using exactly permitted destinations, plus a synthetic Tauri install/pause/resume/deleted-files sequence. Run `pnpm preview` first on `http://127.0.0.1:1421` and provide Chrome through `CHROME_BINARY` if it is not installed at `/opt/google/chrome/chrome`. Screenshots go to the ignored `.qa/screenshots/` directory. The state-to-action decisions are covered by `tests/home-action.test.ts`. These checks never connect to a native installer or download Minecraft.
-
-`node scripts/oauth-browser-smoke.mjs` builds an isolated offline fixture of the Rust OAuth callback renderer and checks its browser output in Chrome, including the loading state, verified Java username/UUID/XUID, missing Java license, denied sign-in, URL cleanup and the absence of browser-visible tokens. It uses synthetic identities only and requires no Microsoft login. Screenshots are written to `.qa/screenshots/oauth-*.png`.
+The dependency-free `node scripts/ui-smoke.mjs` checks the new home screen at three viewport sizes, verifying the background, logo, primary action, and four social links without overlap. It checks that Telegram, GitHub, YouTube and Discord open through the Tauri opener using exactly permitted destinations, plus a synthetic Tauri install/pause/resume/deleted-files sequence, settings save via IPC, and the adjacent resources panel. Run `pnpm preview` first on `http://127.0.0.1:1421` and provide Chrome through `CHROME_BINARY` if it is not installed at `/opt/google/chrome/chrome`. Screenshots go to the ignored `.qa/screenshots/` directory. The state-to-action decisions are covered by `tests/home-action.test.ts`. These checks never connect to a native installer or download Minecraft.
 
 The main install button shows progress from Rust IPC events: processed bytes, total bytes when known, completed files and a percent only when a reliable denominator exists. During installation it becomes `ПАУЗА`, then `ПРОДОЛЖИТЬ` once Rust has safely stopped the operation. The installer keeps a manifest-bound checkpoint inside the game cache for resuming after a pause, launcher restart or recoverable network failure. On restart it revalidates the signed manifest and recognizable existing data; when all resumable game/cache files have been deleted, it shows `УСТАНОВИТЬ` again. An incomplete/corrupted artifact is checked by hash before use and downloaded again when necessary.
 
-The current frontend contains the new home page and a compact Microsoft account panel. After a successful login it displays the verified Java username, Minecraft UUID, Xbox XUID (when supplied), and license status; a missing Java license produces an explicit error. The legacy Downloads, Settings, Account and Resource Packs pages are gone. The new Settings and player resources buttons are placeholders in this redesign. The old unused frontend wrappers were removed, while the Rust backend retains its settings, repair, resource-pack import and account APIs for later pages. The social destinations live in `src/social-links.tsx`, with exact URL permissions in `src-tauri/capabilities/default.json`. Custom JVM arguments are restricted to bounded safe options; classpath overrides, Java agents and extra native code paths are rejected. User resource-pack ZIPs are inspected before import so they cannot replace managed packs.
+The frontend has a single home screen and two compact dialogs. **Settings** saves memory, fullscreen, resolution, Java path, bounded JVM flags, an optional Quick Play game argument, launcher visibility and game directory (with verified migration). The button beside Play opens **Files and resources** with the local mod list, game/log folders and file repair. The old Downloads, Account and Resource Packs pages and OAuth UI have been removed. The Rust backend retains resource-pack import and cache APIs for future use. Social destinations live in `src/social-links.tsx`, with exact URL permissions in `src-tauri/capabilities/default.json`. Game launch options accept only `--quickPlayMultiplayer`, `--quickPlaySingleplayer` or `--quickPlayRealms` with one validated value; they cannot override the local bootstrap identity or managed paths. JVM arguments are restricted to bounded performance options, rejecting classpath overrides and Java agents. User resource-pack ZIPs are inspected before import so they cannot replace managed packs.
 
 ## Release configuration
 
@@ -84,4 +80,4 @@ The current frontend contains the new home page and a compact Microsoft account 
 
 Local development may use an unsigned manifest only over an HTTP loopback address in a debug build. A cached or previously installed game never bypasses manifest verification at startup. Never put OAuth refresh tokens, signing private keys or account credentials in this repository.
 
-For mock error cases and repair instructions, read [mock fixtures](mock/fixtures/README.md). The [original 2026-11-29 validation report](docs/validation-2026-11-29.md) records an earlier development checkpoint; its persistence and signing limitations predate subsequent implementation. The [follow-up validation report](docs/validation-2026-11-29-continuation.md) records the current offline/native smoke results and their limits. Current release acceptance gates are in [verification notes](docs/verification.md).
+For mock error cases and repair instructions, read [mock fixtures](mock/fixtures/README.md). The [original 2026-11-29 validation report](docs/validation-2026-11-29.md) and [follow-up validation report](docs/validation-2026-11-29-continuation.md) record historical checkpoints from before launcher authentication was removed; their test counts and account-related observations do not certify the current implementation. Current release acceptance gates are in [verification notes](docs/verification.md).

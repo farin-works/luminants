@@ -1,6 +1,6 @@
 # Native builds and release packaging
 
-The supported build targets are Linux x86_64 and Windows x64. Use a native host for each target. The commands below match the CI toolchain (Node 24, pnpm 12.23.0, Python 3.13, stable Rust); commit and retain both lockfiles. Record `rustc --version`, `node --version`, `pnpm --version` and `python --version` (or `python3`) for each build. Stable Rust and OS libraries are not pinned to byte-identical versions, so these are reproducible build procedures, not a claim of bit-for-bit reproducibility.
+The supported build targets are Linux x86_64 and Windows x64. Use a native host for each target. The documented toolchain is Node 24, pnpm 12.23.0, Python 3.13 and stable Rust; commit and retain both lockfiles. Record `rustc --version`, `node --version`, `pnpm --version` and `python --version` (or `python3`) for each build. Stable Rust and OS libraries are not pinned to byte-identical versions, so these are reproducible build procedures, not a claim of bit-for-bit reproducibility.
 
 ## Linux (Ubuntu 24.04 x64)
 
@@ -24,9 +24,9 @@ The debug executable is `src-tauri/target/debug/luminants-launcher` when no alte
 pnpm tauri build --bundles deb,appimage
 ```
 
-Artifacts are normally under `src-tauri/target/release/bundle/deb/` and `appimage/`. The runtime needs WebKitGTK support and a compatible unlocked desktop Secret Service for persistent authentication. Test on supported distributions; an AppImage does not guarantee every desktop or libc combination works.
+Artifacts are normally under `src-tauri/target/release/bundle/deb/` and `appimage/`. The runtime needs WebKitGTK support. Test on supported distributions; an AppImage does not guarantee every desktop or libc combination works.
 
-For an isolated HTTP-only mock server use `./scripts/mock_data.sh --serve-only` (set `LUMINANTS_MOCK_PORT` or `LUMINANTS_MOCK_FIXTURE` as needed). Without the flag the script starts Tauri dev, which can access the OS vault during initialization; use a dedicated test user. Neither mode is a production package test.
+For an isolated HTTP-only mock server use `./scripts/mock_data.sh --serve-only` (set `LUMINANTS_MOCK_PORT` or `LUMINANTS_MOCK_FIXTURE` as needed). Without the flag the script starts Tauri dev. Neither mode is a production package test.
 
 ## Windows (Windows 10/11 x64)
 
@@ -60,8 +60,6 @@ Before building production bundles, export the following **public** values in th
 
 | Variable | Required value |
 | --- | --- |
-| `LUMINANTS_MICROSOFT_CLIENT_ID` | Approved personal-account public application GUID. |
-| `LUMINANTS_MICROSOFT_REDIRECT_URI` | Registered native callback, normally `http://localhost:4528/microsoft/callback`. |
 | `LUMINANTS_MANIFEST_PUBLIC_KEYS` | Real trusted key IDs and 64-hex Ed25519 public keys, e.g. `key-id=<public-key>`, comma separated for rotation. |
 | `LUMINANTS_ASSET_HOSTS` | Comma-separated approved HTTPS background/resource-pack host names; no wildcard. |
 
@@ -69,4 +67,4 @@ Use actual approved values, never the illustrative placeholders. Changing embedd
 
 `LUMINANTS_DATA` is a **runtime** variable; the package does not embed a default manifest URL. Configure the real HTTPS endpoint in the installed process environment. For example, after setting `LUMINANTS_DATA` to your actual release URL, start the installed launcher from that shell (Linux `luminants-launcher` if installed on PATH, or execute the AppImage; Windows invoke the installed `.exe` by its full path with PowerShell `&`). A desktop shortcut or Start menu launch must inherit the configured environment; configuring it only in a build shell is insufficient. Packaging by itself does not provision this environment for end users. A release distribution must provide a documented launch configuration or a trusted deployment mechanism.
 
-Before publishing any artifact, run the metadata-only `python3 scripts/verify_remote_pins.py` (Windows: `python scripts/verify_remote_pins.py`), review all pins and the release manifest, sign the exact deployed bytes, verify the signed response, and complete both-platform [acceptance tests](verification.md). CI intentionally performs debug compile-only checks and never generates substitute production signing keys or uses account secrets. No Windows package, Linux production bundle, code signing, approved production endpoint or full game launch is certified by those checks.
+Before publishing any artifact, run the metadata-only `python3 scripts/verify_remote_pins.py` (Windows: `python scripts/verify_remote_pins.py`), review all pins and the release manifest, sign the exact deployed bytes, verify the signed response, and complete both-platform [acceptance tests](verification.md). No account configuration is required in the launcher. The planned Luminants Fabric Mod must implement and verify in-game authentication and ownership before releasing the full client for authenticated play. Offline and debug compile checks do not certify a Windows package, Linux production bundle, code signing, approved production endpoint or full game launch.

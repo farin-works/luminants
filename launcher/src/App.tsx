@@ -1,14 +1,15 @@
 import { useState, type MouseEvent } from 'react';
-import { Menu, Minus, Settings, UserRound, X } from 'lucide-react';
+import { Menu, Minus, Settings, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import bg from './assets/bg.webp';
 import logo from './assets/Luminants_logo.svg';
 import { getHomeAction } from './home-action';
 import { t } from './i18n';
-import { launcherPhase, useLauncher } from './launcher';
+import { canEditSettings, launcherPhase, useLauncher } from './launcher';
+import { SettingsPanel } from './SettingsPanel';
+import { ResourcesPanel } from './ResourcesPanel';
 import { progressView } from './progress-view';
 import { SocialLinks } from './social-links';
-import { AccountPanel } from './AccountPanel';
 
 const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], string>> = {
   checking: t.status.checking,
@@ -16,7 +17,6 @@ const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], str
   pause: t.status.pause,
   pausing: t.status.pausing,
   resume: t.status.resume,
-  authorizing: t.status.authorizing,
   launching: t.status.launching,
   running: t.status.running,
   retry: t.status.retry,
@@ -25,14 +25,14 @@ const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], str
 
 export default function App() {
   const launcher = useLauncher();
+  const [panel, setPanel] = useState<'settings' | 'resources' | null>(null);
   const [windowError, setWindowError] = useState<string | null>(null);
-  const [profileOpen, setProfileOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const action = getHomeAction(launcher.state, launcher.initializing, launcher.pending);
   const canAct = launcher.runningInTauri
     && (launcher.connected || action.command === 'initialize_launcher')
     && action.command !== null
-    && launcher.pending === null;
+    && launcher.pending === null && launcher.utilityPending === null;
   const nativeError = launcher.state.error;
   const localError = nativeError && nativeError !== dismissedError
     ? action.kind === 'resume' ? t.status.interrupted : t.status.failed
@@ -47,7 +47,7 @@ export default function App() {
   const phase = launcherPhase(launcher.state.status);
   const showStatus = launcher.runningInTauri
     && (phase === 'busy' || phase === 'initializing' || phase === 'error'
-      || phase === 'paused' || action.kind === 'authorizing' || action.kind === 'checking');
+      || phase === 'paused' || action.kind === 'checking');
   const status = statusLabels[action.kind] ?? t.status.unavailable;
   const wallpaper = launcher.verifiedBackground ?? bg;
 
@@ -77,13 +77,9 @@ export default function App() {
         </div>
 
         <nav className="window-actions" aria-label={t.controls.launcher}>
-          <button type="button" className="account-trigger" onClick={() => setProfileOpen(true)}
-            aria-haspopup="dialog" aria-expanded={profileOpen} aria-label={t.controls.account}>
-            <UserRound size={16} aria-hidden="true" />
-            <span>{launcher.state.account?.username ?? t.controls.account}</span>
-          </button>
-          <button type="button" className="window-button placeholder-button" title={t.controls.settings}
-            aria-label={t.controls.settings} disabled>
+          <button type="button" className="window-button" title={t.controls.settings}
+            aria-label={t.controls.settings} aria-haspopup="dialog" aria-expanded={panel === 'settings'}
+            disabled={!launcher.connected || launcher.initializing} onClick={() => setPanel('settings')}>
             <Settings size={18} strokeWidth={3} aria-hidden="true" />
           </button>
           <button type="button" className="window-button" title={t.controls.minimize}
@@ -113,8 +109,9 @@ export default function App() {
       )}
 
       <div className="launcher-actions">
-        <button type="button" className="resource-button placeholder-button"
-          title={t.controls.resources} aria-label={t.controls.resources} disabled>
+        <button type="button" className="resource-button"
+          title={t.controls.resources} aria-label={t.controls.resources} aria-haspopup="dialog" aria-expanded={panel === 'resources'}
+          disabled={!launcher.connected || launcher.initializing} onClick={() => setPanel('resources')}>
           <Menu size={27} strokeWidth={2.4} aria-hidden="true" />
         </button>
 
@@ -128,9 +125,7 @@ export default function App() {
           disabled={!canAct}
           onClick={() => { if (canAct && action.command) {
             setDismissedError(null);
-            void launcher.runAction(action.command).then(() => {
-              if (action.command === 'login_microsoft') setProfileOpen(true);
-            });
+            void launcher.runAction(action.command);
           } }}>
           <span className="button-circles" aria-hidden="true" />
           <span className="primary-label">
@@ -151,17 +146,9 @@ export default function App() {
         </button>
       </div>
 
-      {profileOpen && (
-        <AccountPanel
-          account={launcher.state.account}
-          notice={launcher.notice ?? launcher.state.accountWarning}
-          busy={launcher.pending !== null}
-          canAuthenticate={launcher.runningInTauri && launcher.connected && phase !== 'busy'}
-          onClose={() => setProfileOpen(false)}
-          onLogin={() => { setDismissedError(null); void launcher.runAction('login_microsoft'); }}
-          onLogout={() => { void launcher.runAction('logout_microsoft'); }}
-        />
-      )}
+      {panel === 'settings' && <SettingsPanel settings={launcher.state.settings} launcher={launcher}
+        canEdit={launcher.connected && !launcher.initializing && launcher.pending === null && canEditSettings(launcher.state.status)} onClose={() => setPanel(null)} />}
+      {panel === 'resources' && <ResourcesPanel launcher={launcher} onClose={() => setPanel(null)} />}
 
       {message && (
         <div className="launcher-notification" role="alert">

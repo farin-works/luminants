@@ -11,7 +11,7 @@ describe('launcher state mapping', () => {
     for (const state of ['INITIALIZING', 'FETCHING_MANIFEST', 'CHECKING_FILES', 'DOWNLOADING', 'VERIFYING', 'UPDATING', 'LAUNCHING', 'MIGRATING']) {
       expect(isBusyState(state), state).toBe(true);
     }
-    for (const state of ['AUTH_REQUIRED', 'MANIFEST_ERROR', 'INSTALL_REQUIRED', 'READY', 'RUNNING', 'ERROR']) {
+    for (const state of ['MANIFEST_ERROR', 'INSTALL_REQUIRED', 'READY', 'RUNNING', 'ERROR']) {
       expect(isBusyState(state), state).toBe(false);
     }
   });
@@ -23,11 +23,11 @@ describe('launcher state mapping', () => {
     expect(stateKey('CHECKING_FILES')).toBe('checking_files');
   });
 
-  it('preserves the existing status and account when progress event arrives', () => {
-    const previous = normalizeState({ status: 'DOWNLOADING', account: { username: 'Player' }, progress: null, resumeOperation: 'REPAIRING' });
+  it('preserves the existing status and settings when progress event arrives', () => {
+    const previous = normalizeState({ status: 'DOWNLOADING', settings: { memoryMb: 4096 }, progress: null, resumeOperation: 'REPAIRING' });
     const update = normalizeState({ progress: { downloadedBytes: 240, totalBytes: 500 } }, previous);
     expect(update.status).toBe('DOWNLOADING');
-    expect(update.account?.username).toBe('Player');
+    expect(update.settings?.memoryMb).toBe(4096);
     expect(update.resumeOperation).toBe('REPAIRING');
     expect(update.progress?.downloadedBytes).toBe(240);
   });

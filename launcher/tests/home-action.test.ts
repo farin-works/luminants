@@ -1,20 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { getHomeAction } from '../src/home-action';
 
-const state = (status: string, account: { username: string } | null = null) => ({ status, account });
+const state = (status: string) => ({ status });
 
 describe('главная кнопка лаунчера', () => {
   it('предлагает установку, если Minecraft отсутствует', () => {
     expect(getHomeAction(state('NOT_INSTALLED'), false, null)).toEqual({ kind: 'install', command: 'start_installation' });
   });
-  it('запрашивает авторизацию после проверки файлов', () => {
-    expect(getHomeAction(state('READY'), false, null)).toEqual({ kind: 'authorize', command: 'login_microsoft' });
-    expect(getHomeAction(state('AUTH_REQUIRED'), false, null).kind).toBe('authorize');
-  });
-  it('разрешает запуск только при готовой игре и аккаунте', () => {
-    expect(getHomeAction(state('READY', { username: 'Игрок' }), false, null))
+  it('разрешает запуск после проверки файлов', () => {
+    expect(getHomeAction(state('READY'), false, null))
       .toEqual({ kind: 'play', command: 'launch_minecraft' });
-    expect(getHomeAction(state('NOT_INSTALLED', { username: 'Игрок' }), false, null).kind).toBe('install');
+    expect(getHomeAction(state('CHECKING_FILES'), false, null).command).toBeNull();
   });
   it('разрешает поставить загрузку на паузу, но блокирует вторую установку и повторный запуск', () => {
     expect(getHomeAction(state('DOWNLOADING'), false, null))
@@ -23,8 +19,8 @@ describe('главная кнопка лаунчера', () => {
     expect(getHomeAction(state('REPAIRING'), false, null).kind).toBe('pause');
     expect(getHomeAction(state('PAUSING'), false, null).command).toBeNull();
     expect(getHomeAction(state('INSTALLING'), false, 'pause_download').command).toBeNull();
-    expect(getHomeAction(state('RUNNING', { username: 'Игрок' }), false, null).command).toBeNull();
-    expect(getHomeAction(state('READY', { username: 'Игрок' }), false, 'login_microsoft').command).toBeNull();
+    expect(getHomeAction(state('RUNNING'), false, null).command).toBeNull();
+    expect(getHomeAction(state('READY'), false, 'launch_minecraft').command).toBeNull();
   });
   it('после перезапуска восстанавливает паузу из Rust, а после удаления данных предлагает установку', () => {
     expect(getHomeAction(state('PAUSED'), false, null))
@@ -45,7 +41,7 @@ describe('главная кнопка лаунчера', () => {
       .toEqual({ kind: 'retry', command: 'initialize_launcher' });
   });
   it('не создаёт доступное действие до инициализации или в браузерном превью', () => {
-    expect(getHomeAction(state('READY', { username: 'Игрок' }), true, null).command).toBeNull();
+    expect(getHomeAction(state('READY'), true, null).command).toBeNull();
     expect(getHomeAction(state('PREVIEW'), false, null).command).toBeNull();
   });
 });

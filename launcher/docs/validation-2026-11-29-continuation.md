@@ -1,6 +1,6 @@
 # Luminants Launcher — follow-up validation (2026-11-29)
 
-This report records checks actually executed against the current working source. It is a development checkpoint, **not** a production acceptance certificate. No Minecraft client/mod binaries were downloaded, no licensed Microsoft account was used, and the Minecraft process was not started during this validation.
+This report records checks actually executed against an earlier working source, before desktop launcher authentication was removed. Account-related observations and test counts are historical; see [current verification](verification.md) for present scope and release gates. It is a development checkpoint, **not** a production acceptance certificate. No Minecraft client/mod binaries were downloaded, no licensed Microsoft account was used, and the Minecraft process was not started during this validation.
 
 ## Environment and provenance
 
@@ -44,7 +44,7 @@ The freshly compiled Tauri debug binary was launched on Wayland using `LUMINANTS
 4. Windows native runtime and installer smoke, Linux production package installation smoke, reduced-motion verification inside the native WebKitGTK window, process diagnostics under real Minecraft and full test of X11/Wayland differences.
 5. Stronger attacker model: the local manifest revision floor is writable by the local OS user; even with journalled artifact recovery, full durability under power loss or malicious concurrent filesystem mutation is not guaranteed. Secure multi-process OAuth account changes, remote update polling, automatic cross-release app updater and crash-proof Java+plan publication remain separate work.
 
-For build instructions see [release.md](release.md); for the exact authorization setup see [microsoft-app-registration.md](microsoft-app-registration.md); for signed manifest deployment see [manifest-signing.md](manifest-signing.md). The original [2026-11-29 report](validation-2026-11-29.md) is a historical earlier checkpoint and includes now-superseded implementation limitations.
+For current build instructions see [release.md](release.md); for signed manifest deployment see [manifest-signing.md](manifest-signing.md). The old launcher authorization setup is retired. The original [2026-11-29 report](validation-2026-11-29.md) is a historical earlier checkpoint and includes now-superseded implementation limitations.
 
 ## Mock supervisor follow-up
 

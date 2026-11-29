@@ -1,20 +1,19 @@
 import { launcherPhase, stateKey, type LauncherState } from './launcher';
 
 export type HomeActionKind =
-  | 'install' | 'authorize' | 'play' | 'checking' | 'installing'
+  | 'install' | 'play' | 'checking' | 'installing'
   | 'pause' | 'pausing' | 'resume'
-  | 'authorizing' | 'launching' | 'running' | 'retry' | 'repair';
+  | 'launching' | 'running' | 'retry' | 'repair';
 
 export type HomeCommand =
-  | 'start_installation' | 'login_microsoft' | 'launch_minecraft'
+  | 'start_installation' | 'launch_minecraft'
   | 'initialize_launcher' | 'repair_installation' | 'pause_download';
 
 export type HomeAction = { kind: HomeActionKind; command: HomeCommand | null };
 
-// Получаем действие из фактического состояния Rust. Наличие аккаунта
-// никогда не заменяет проверку файлов, выполненную лаунчером.
+// Доступность запуска определяется состоянием файлов, проверенных Rust.
 export function getHomeAction(
-  state: Pick<LauncherState, 'status' | 'account'> & Pick<LauncherState, 'resumeOperation'>,
+  state: Pick<LauncherState, 'status' | 'resumeOperation'>,
   initializing: boolean,
   pending: string | null,
 ): HomeAction {
@@ -24,7 +23,6 @@ export function getHomeAction(
   if (initializing || phase === 'initializing' || pending === 'initialize_launcher') {
     return { kind: 'checking', command: null };
   }
-  if (pending === 'login_microsoft') return { kind: 'authorizing', command: null };
   if (pending === 'launch_minecraft' || status === 'launching') {
     return { kind: 'launching', command: null };
   }
@@ -42,16 +40,12 @@ export function getHomeAction(
   if (phase === 'running') return { kind: 'running', command: null };
 
   if (phase === 'installRequired') return { kind: 'install', command: 'start_installation' };
-  if (phase === 'authRequired' || (phase === 'ready' && !state.account)) {
-    return { kind: 'authorize', command: 'login_microsoft' };
-  }
   if (phase === 'ready') return { kind: 'play', command: 'launch_minecraft' };
 
   if (phase === 'error') {
     if (status === 'manifest_error' || status === 'connection_error') {
       return { kind: 'retry', command: 'initialize_launcher' };
     }
-    if (status === 'auth_error') return { kind: 'authorize', command: 'login_microsoft' };
     return { kind: 'repair', command: 'repair_installation' };
   }
   // В браузере только оформление: никакой установки без работающего Tauri.

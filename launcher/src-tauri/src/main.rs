@@ -1,11 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod auth;
-mod credentials;
 mod download;
 mod engine;
 mod manifest;
 use base64::Engine;
 use manifest::{Manifest, Res};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -34,6 +33,8 @@ struct Settings {
     fullscreen: bool,
     #[serde(default)]
     jvm_args: Vec<String>,
+    #[serde(default)]
+    game_args: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,8 +64,6 @@ struct LauncherState {
     #[serde(rename = "resumeOperation")]
     paused_operation: Option<String>,
     settings: Settings,
-    account: Option<auth::Account>,
-    account_warning: Option<String>,
     error: Option<String>,
     installed_mods: Vec<InstalledMod>,
 }
@@ -75,7 +74,6 @@ struct Inner {
     plan: Option<engine::Plan>,
     resume_plan: Option<engine::Plan>,
     checkpoint: Option<InstallCheckpoint>,
-    session: Option<auth::Session>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,7 +93,6 @@ struct Core {
     trust_path: PathBuf,
     cancel: AtomicBool,
     busy: AtomicBool,
-    auth_busy: AtomicBool,
     checkpoint_io: Mutex<Option<Instant>>,
     transfer_meter: Mutex<TransferMeter>,
 }
@@ -466,7 +463,82 @@ fn validate_settings(s: &Settings) -> Res<()> {
     {
         return Err("Unsupported Java option. Use only the documented performance flags".into());
     }
+    validate_game_args(&s.game_args)?;
     Ok(())
+}
+// Steam-like launch options are passed as separate process arguments, never
+// through a shell. Do not let them override player identity, game paths or
+// authentication placeholders controlled by the launcher.
+fn validate_game_args(args: &[String]) -> Res<()> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    if args.len() != 2 {
+        return Err("Specify one supported launch option and its value".into());
+    }
+    let option = args[0].as_str();
+    let value = args[1].as_str();
+    let valid = match option {
+        "--quickPlayMultiplayer" => {
+            !value.is_empty()
+                && value.len() <= 253
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
+                && !value.starts_with('-')
+                && !value.contains("..")
+        }
+        "--quickPlaySingleplayer" => {
+            !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        }
+        "--quickPlayRealms" => {
+            value.len() <= 20 && !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err("Unsupported game launch option; use --quickPlayMultiplayer, --quickPlaySingleplayer or --quickPlayRealms with one value".into());
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct LocalLaunchProfile {
+    uuid: String,
+}
+
+// This is an anonymous, device-local bootstrap identity ONLY. It does not
+// represent a licensed Java player. The Fabric mod/backend may authenticate
+// in game later; this launcher does not implement or assert that auth.
+fn local_launch_uuid(config: &Path) -> Res<String> {
+    let file = config.with_file_name("local-launch-profile.json");
+    match std::fs::symlink_metadata(&file) {
+        Ok(meta) if !meta.is_file() || unsafe_filesystem_link(&meta) => {
+            return Err("Unsafe local launch profile".into());
+        }
+        Ok(_) => {
+            let profile: LocalLaunchProfile =
+                serde_json::from_reader(std::fs::File::open(&file).map_err(|e| e.to_string())?)
+                    .map_err(|_| "Invalid local launch profile")?;
+            if profile.uuid.len() == 32 && profile.uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(profile.uuid);
+            }
+            return Err("Invalid local launch UUID".into());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let uuid = hex::encode(bytes);
+    save_json(&file, &LocalLaunchProfile { uuid: uuid.clone() })?;
+    Ok(uuid)
 }
 fn safe_jvm_option(arg: &str, memory_mb: u32) -> bool {
     if matches!(arg, "-XX:+UseG1GC" | "-XX:+UseStringDeduplication") {
@@ -488,19 +560,13 @@ fn safe_jvm_option(arg: &str, memory_mb: u32) -> bool {
     }
     false
 }
-fn redact_game_line(raw: &[u8], token: &str) -> String {
-    if token.is_empty() {
-        return "[log discarded: missing credential redaction key]\n".into();
-    }
-    String::from_utf8_lossy(raw).replace(token, "[REDACTED]")
-}
 fn java_argument_file_line(argument: &str) -> Res<String> {
     if argument.chars().any(|c| c.is_control()) {
         return Err("Java arguments may not contain control characters".into());
     }
     // Java 25 argument files accept quoted, escaped arguments. This avoids
     // overflowing Windows CreateProcessW when the official classpath spans
-    // many nested Minecraft libraries, without persisting access tokens.
+    // many nested Minecraft libraries.
     Ok(format!(
         "\"{}\"\n",
         argument.replace('\\', "\\\\").replace('"', "\\\"")
@@ -510,11 +576,9 @@ fn java_argument_file_line(argument: &str) -> Res<String> {
 async fn capture_game_stream<R: AsyncRead + Unpin>(
     mut stream: R,
     output: Arc<tokio::sync::Mutex<tokio::fs::File>>,
-    token: String,
     label: &'static str,
 ) -> Res<()> {
-    // Keep memory bounded even if a mod emits a never-ending line. Oversized
-    // lines are discarded as a whole rather than partially revealing tokens.
+    // Keep memory bounded even if a mod emits a never-ending line.
     const LINE_LIMIT: usize = 16_384;
     let mut chunk = [0u8; 4096];
     let mut line = Vec::new();
@@ -530,7 +594,7 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
                     "[oversized game log line discarded]\n".into()
                 } else {
                     line.push(b'\n');
-                    redact_game_line(&line, &token)
+                    String::from_utf8_lossy(&line).into_owned()
                 };
                 let mut file = output.lock().await;
                 file.write_all(label.as_bytes())
@@ -555,7 +619,7 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
         let safe = if oversized {
             "[oversized game log line discarded]\n".into()
         } else {
-            redact_game_line(&line, &token)
+            String::from_utf8_lossy(&line).into_owned()
         };
         let mut file = output.lock().await;
         file.write_all(label.as_bytes())
@@ -704,15 +768,6 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
     if paused.is_none() {
         clear_checkpoint(&r)?;
     }
-    let existing_session = lock(c).session.clone();
-    let (session, account_warning) = if let Some(session) = existing_session {
-        (Some(session), None)
-    } else {
-        match auth::restore(&c.client).await {
-            Ok(session) => (session, None),
-            Err(error) => (None, Some(error)),
-        }
-    };
     {
         let mut i = lock(c);
         i.background = Some(bg);
@@ -729,9 +784,6 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
         i.plan = plan;
         i.resume_plan = resume_plan;
         i.checkpoint = paused.clone();
-        i.state.account = session.as_ref().map(|s| s.account.clone());
-        i.state.account_warning = account_warning;
-        i.session = session;
         i.state.status = if ready {
             "READY"
         } else if paused.is_some() {
@@ -760,10 +812,6 @@ async fn initialize_launcher(app: AppHandle, c: State<'_, Shared>) -> Res<Launch
     // manifest is cached; this is also how version updates are discovered.
     if c.busy.swap(true, Ordering::SeqCst) {
         return Ok(snapshot(&c));
-    }
-    if c.auth_busy.load(Ordering::SeqCst) {
-        c.busy.store(false, Ordering::SeqCst);
-        return Err("Microsoft authentication is in progress".into());
     }
     update(&app, &c, "CHECKING", None);
     let result = initialize(&app, &c).await;
@@ -855,15 +903,8 @@ async fn save_settings(
     c: State<'_, Shared>,
     mut settings: Settings,
 ) -> Res<Settings> {
-    if c.auth_busy.load(Ordering::SeqCst) {
-        return Err("Microsoft authentication is in progress".into());
-    }
     if c.busy.swap(true, Ordering::SeqCst) {
         return Err("Launcher is busy".into());
-    }
-    if c.auth_busy.load(Ordering::SeqCst) {
-        c.busy.store(false, Ordering::SeqCst);
-        return Err("Microsoft authentication is in progress".into());
     }
     let previous_status = snapshot(&c).status;
     c.cancel.store(false, Ordering::SeqCst);
@@ -1105,15 +1146,8 @@ fn transient_install_error(message: &str) -> bool {
     .any(|text| lower.contains(text))
 }
 fn start_operation(app: AppHandle, c: Shared, status: &str) -> Res<LauncherState> {
-    if c.auth_busy.load(Ordering::SeqCst) {
-        return Err("Microsoft authentication is in progress".into());
-    }
     if c.busy.swap(true, Ordering::SeqCst) {
         return Err("Launcher is busy".into());
-    }
-    if c.auth_busy.load(Ordering::SeqCst) {
-        c.busy.store(false, Ordering::SeqCst);
-        return Err("Microsoft authentication is in progress".into());
     }
     let checkpoint = (|| -> Res<InstallCheckpoint> {
         let inner = lock(&c);
@@ -1284,96 +1318,17 @@ fn cancel_download(app: AppHandle, c: State<'_, Shared>) -> LauncherState {
     }
     state
 }
-#[tauri::command]
-async fn login_microsoft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
-    if c.auth_busy.swap(true, Ordering::SeqCst) {
-        return Err("Sign-in already in progress".into());
-    }
-    if c.busy.load(Ordering::SeqCst) {
-        c.auth_busy.store(false, Ordering::SeqCst);
-        return Err("A game operation is in progress".into());
-    }
-    let result = auth::login(&app, &c.client).await;
-    let session = match result {
-        Ok(session) => session,
-        Err(error) => {
-            c.auth_busy.store(false, Ordering::SeqCst);
-            return Err(error);
-        }
-    };
-    {
-        let mut i = lock(&c);
-        i.state.account = Some(session.account.clone());
-        i.state.account_warning = None;
-        // AUTH_REQUIRED is reached only after a verified installation.
-        // Once ownership has been checked, the player can launch directly.
-        if i.state.status == "AUTH_REQUIRED" {
-            i.state.status = "READY".into();
-        }
-        i.session = Some(session);
-    }
-    publish(&app, &c);
-    let state = snapshot(&c);
-    c.auth_busy.store(false, Ordering::SeqCst);
-    Ok(state)
-}
-#[tauri::command]
-async fn logout_microsoft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
-    if c.auth_busy.swap(true, Ordering::SeqCst) {
-        return Err("Sign-in in progress".into());
-    }
-    if c.busy.load(Ordering::SeqCst) {
-        c.auth_busy.store(false, Ordering::SeqCst);
-        return Err("A game operation is in progress".into());
-    }
-    let result = auth::forget_credentials().await;
-    if let Err(error) = result {
-        c.auth_busy.store(false, Ordering::SeqCst);
-        return Err(error);
-    }
-    {
-        let mut i = lock(&c);
-        auth::logout(&mut i.session);
-        i.state.account = None;
-        i.state.account_warning = None;
-    }
-    publish(&app, &c);
-    let state = snapshot(&c);
-    c.auth_busy.store(false, Ordering::SeqCst);
-    Ok(state)
-}
 async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
-    let (m, s, mut session) = {
+    let (m, s) = {
         let i = lock(c);
         (
             i.manifest.clone().ok_or("Manifest not initialized")?,
             i.state.settings.clone(),
-            i.session
-                .clone()
-                .ok_or("Sign in with a Minecraft account first")?,
         )
     };
-    // A previously accepted manifest does not authorize offline launches.
-    // Re-check the remote signature, revision floor and the exact expected
-    // manifest content before using cached metadata or starting Java.
+    // Continue validating the signed game build before launching. This check
+    // protects the downloaded client; it is NOT a Minecraft ownership check.
     require_current_manifest(c, &m).await?;
-    if session.needs_refresh() {
-        if c.auth_busy.swap(true, Ordering::SeqCst) {
-            return Err("Microsoft sign-in is in progress".into());
-        }
-        let refreshed = auth::refresh(&c.client, &session).await;
-        c.auth_busy.store(false, Ordering::SeqCst);
-        session = refreshed?;
-        {
-            let mut i = lock(c);
-            if i.session.as_ref().map(|s| &s.account.uuid) != Some(&session.account.uuid) {
-                return Err("Account changed during authentication".into());
-            }
-            i.state.account = Some(session.account.clone());
-            i.session = Some(session.clone());
-        }
-        publish(app, c);
-    }
     let r = root(&s);
     let plan = engine::resolve(&c.client, &m).await?;
     engine::verify(&r, &plan).await?;
@@ -1403,8 +1358,12 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let native_temp = tempfile::tempdir_in(&native_root).map_err(|e| e.to_string())?;
     let natives = native_temp.path().to_path_buf();
     engine::extract_natives(&r, &plan, &natives)?;
+    let local_uuid = local_launch_uuid(&c.config)?;
+    // These placeholders only bootstrap Java in a local, anonymous session.
+    // They are never presented as a verified Minecraft Java identity. The
+    // future Fabric mod must implement its own game/backend authentication.
     let vars = BTreeMap::from([
-        ("auth_player_name", session.account.username),
+        ("auth_player_name", "Luminants".into()),
         (
             "version_name",
             format!(
@@ -1418,10 +1377,11 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
             r.join("assets").to_string_lossy().into_owned(),
         ),
         ("assets_index_name", plan.asset_index.clone()),
-        ("auth_uuid", session.account.uuid),
-        ("auth_access_token", session.token),
-        ("clientid", session.client_id),
-        ("auth_xuid", session.xuid),
+        ("auth_uuid", local_uuid),
+        ("auth_access_token", "0".into()),
+        ("clientid", "00000000-0000-0000-0000-000000000000".into()),
+        ("auth_xuid", "".into()),
+        ("user_type", "legacy".into()),
         ("version_type", "release".into()),
         ("natives_directory", natives.to_string_lossy().into_owned()),
         ("launcher_name", "Luminants".into()),
@@ -1430,22 +1390,12 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         ("resolution_width", s.width.to_string()),
         ("resolution_height", s.height.to_string()),
     ]);
-    let redact_token = vars
-        .get("auth_access_token")
-        .ok_or("Minecraft session token missing")?
-        .clone();
-    if redact_token.is_empty() {
-        return Err("Minecraft session token missing".into());
-    }
     let log = prepare_game_log(&r)?;
     let log = Arc::new(tokio::sync::Mutex::new(tokio::fs::File::from_std(log)));
     let mut command = tokio::process::Command::new(java);
     let mut jvm_args = vec![format!("-Xmx{}M", s.memory_mb)];
     jvm_args.extend(s.jvm_args.iter().cloned());
     jvm_args.extend(engine::substitute(&plan.jvm, &vars)?);
-    if jvm_args.iter().any(|arg| arg.contains(&redact_token)) {
-        return Err("Refusing to write an authentication credential in Java JVM options".into());
-    }
     let mut _jvm_argfile = None;
     if cfg!(windows) {
         use std::io::Write;
@@ -1467,7 +1417,8 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         .arg("--width")
         .arg(s.width.to_string())
         .arg("--height")
-        .arg(s.height.to_string());
+        .arg(s.height.to_string())
+        .args(&s.game_args);
     if s.fullscreen {
         command.arg("--fullscreen");
     }
@@ -1494,18 +1445,8 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let mut child = command.spawn().map_err(|_| "Could not start Java")?;
     let stdout = child.stdout.take().ok_or("Could not capture game output")?;
     let stderr = child.stderr.take().ok_or("Could not capture game errors")?;
-    let out = tokio::spawn(capture_game_stream(
-        stdout,
-        log.clone(),
-        redact_token.clone(),
-        "stdout: ",
-    ));
-    let err = tokio::spawn(capture_game_stream(
-        stderr,
-        log.clone(),
-        redact_token,
-        "stderr: ",
-    ));
+    let out = tokio::spawn(capture_game_stream(stdout, log.clone(), "stdout: "));
+    let err = tokio::spawn(capture_game_stream(stderr, log.clone(), "stderr: "));
     update(app, c, "RUNNING", None);
     if s.close_on_launch {
         if let Some(w) = app.get_webview_window("main") {
@@ -1534,18 +1475,12 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
 }
 #[tauri::command]
 fn launch_minecraft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
-    if lock(&c).session.is_none() {
-        return Err("Sign in with a Minecraft account first".into());
-    }
-    if c.auth_busy.load(Ordering::SeqCst) {
-        return Err("Microsoft authentication is in progress".into());
-    }
     if c.busy.swap(true, Ordering::SeqCst) {
         return Err("Launcher is busy".into());
     }
-    if c.auth_busy.load(Ordering::SeqCst) {
+    if lock(&c).state.status != "READY" {
         c.busy.store(false, Ordering::SeqCst);
-        return Err("Microsoft authentication is in progress".into());
+        return Err("Install and verify the game before launching".into());
     }
     let c = c.inner().clone();
     update(&app, &c, "LAUNCHING", None);
@@ -1833,6 +1768,7 @@ fn main() {
                 close_on_launch: false,
                 fullscreen: false,
                 jvm_args: Vec::new(),
+                game_args: Vec::new(),
             };
             let settings = read_json::<Settings>(&config)
                 .filter(|s| validate_settings(s).is_ok())
@@ -1842,8 +1778,6 @@ fn main() {
                 progress: None,
                 paused_operation: None,
                 settings,
-                account: None,
-                account_warning: None,
                 error: None,
                 installed_mods: vec![],
             };
@@ -1855,7 +1789,6 @@ fn main() {
                     plan: None,
                     resume_plan: None,
                     checkpoint: None,
-                    session: None,
                 }),
                 client: download::client().map_err(std::io::Error::other)?,
                 url,
@@ -1863,7 +1796,6 @@ fn main() {
                 trust_path,
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
-                auth_busy: AtomicBool::new(false),
                 checkpoint_io: Mutex::new(None),
                 transfer_meter: Mutex::new(TransferMeter::default()),
             }));
@@ -1878,8 +1810,6 @@ fn main() {
             pause_download,
             cancel_download,
             launch_minecraft,
-            login_microsoft,
-            logout_microsoft,
             get_settings,
             save_settings,
             choose_installation_dir,
@@ -1937,16 +1867,70 @@ mod settings_tests {
         assert!(safe_jvm_option("-XX:MaxGCPauseMillis=100", 4096));
         assert!(safe_jvm_option("-Xms1024M", 4096));
     }
+
     #[test]
-    fn game_log_scrubs_credentials() {
-        let token = "secret-game-token-123";
-        let log = redact_game_line(b"java --accessToken secret-game-token-123\n", token);
-        assert!(!log.contains(token));
-        assert!(log.contains("[REDACTED]"));
-        assert!(!redact_game_line(b"any content", "").contains("any content"));
+    fn game_launch_options_cannot_override_player_or_installation() {
+        assert!(validate_game_args(&[]).is_ok());
+        assert!(validate_game_args(&[
+            "--quickPlayMultiplayer".into(),
+            "play.example.org:25565".into(),
+        ])
+        .is_ok());
+        assert!(
+            validate_game_args(&["--quickPlaySingleplayer".into(), "my_world".into(),]).is_ok()
+        );
+        for args in [
+            vec!["--username", "Admin"],
+            vec!["--accessToken", "stolen"],
+            vec!["--gameDir", "/tmp/other"],
+            vec!["--quickPlayMultiplayer", "../unsafe"],
+            vec!["--quickPlaySingleplayer", "../../world"],
+            vec!["--quickPlayMultiplayer"],
+        ] {
+            assert!(
+                validate_game_args(&args.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+                    .is_err(),
+                "accepted {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_bootstrap_uuid_is_persistent_and_is_not_an_entitlement() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let config = sandbox.path().join("settings.json");
+        let first = local_launch_uuid(&config).unwrap();
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(local_launch_uuid(&config).unwrap(), first);
+        let file = sandbox.path().join("local-launch-profile.json");
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert!(content.contains(&first));
+        assert!(!content.contains("access_token"));
+        assert!(!content.contains("refresh_token"));
+        std::fs::write(&file, r#"{"uuid":"invalid"}"#).unwrap();
+        assert!(local_launch_uuid(&config).is_err());
     }
     #[test]
-    fn java_argfile_preserves_spaces_and_backslashes_without_token() {
+    fn existing_settings_without_game_args_keep_their_values() {
+        let previous = serde_json::json!({
+            "installationDir": "/tmp/luminants-game",
+            "javaPath": null,
+            "memoryMb": 6144,
+            "width": 1600,
+            "height": 900,
+            "fullscreen": true,
+            "closeOnLaunch": false,
+            "jvmArgs": ["-XX:+UseG1GC"]
+        });
+        let settings: Settings = serde_json::from_value(previous).unwrap();
+        assert_eq!(settings.memory_mb, 6144);
+        assert!(settings.fullscreen);
+        assert!(settings.game_args.is_empty());
+        assert!(validate_settings(&settings).is_ok());
+    }
+    #[test]
+    fn java_argfile_preserves_spaces_and_backslashes() {
         assert_eq!(
             java_argument_file_line(r"C:\Program Files\Java\bin").unwrap(),
             "\"C:\\\\Program Files\\\\Java\\\\bin\"\n"
@@ -2067,9 +2051,8 @@ mod settings_tests {
                 close_on_launch: false,
                 fullscreen: false,
                 jvm_args: vec![],
+                game_args: vec![],
             },
-            account: None,
-            account_warning: None,
             error: None,
             installed_mods: vec![],
         };

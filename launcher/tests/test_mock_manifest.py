@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import socket
 import time
 import urllib.request
@@ -16,6 +18,7 @@ from urllib.parse import urlparse
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from generate_fixtures import generate
+import prepare_mock
 
 
 class MockManifestTests(unittest.TestCase):
@@ -96,6 +99,31 @@ class MockManifestTests(unittest.TestCase):
             target = pathlib.Path(temp) / "manifest.json"
             self.assertEqual(target.read_bytes(), (ROOT / "mock/manifest.json").read_bytes())
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_mock_dev_child_excludes_legacy_account_configuration(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        inherited = {
+            "LUMINANTS_MICROSOFT_CLIENT_ID": "synthetic-id",
+            "LUMINANTS_MICROSOFT_REDIRECT_URI": "synthetic-redirect",
+            "LUMINANTS_MICROSOFT_CLIENT_SECRET": "synthetic-secret",
+            "luminants_xbox_redirect_uri": "synthetic-legacy-redirect",
+            "LUMINANTS_MANIFEST_PUBLIC_KEYS": "synthetic-public-key",
+        }
+        with mock.patch.dict(os.environ, inherited):
+            with mock.patch.object(prepare_mock.subprocess, "call", return_value=17) as child:
+                self.assertEqual(prepare_mock.serve(port, "manifest.json", False), 17)
+                child.assert_called_once()
+                env = child.call_args.kwargs["env"]
+                self.assertEqual(env["LUMINANTS_DATA"], f"http://127.0.0.1:{port}/manifest.json")
+                self.assertEqual(env["LUMINANTS_MANIFEST_PUBLIC_KEYS"], inherited["LUMINANTS_MANIFEST_PUBLIC_KEYS"])
+                self.assertFalse(any(
+                    name.upper().startswith(("LUMINANTS_MICROSOFT_", "LUMINANTS_XBOX_"))
+                    for name in env
+                ))
+                for name, value in inherited.items():
+                    self.assertEqual(os.environ[name], value)
 
     def test_server_selected_fixture_and_occupied_port(self):
         with socket.socket() as sock:

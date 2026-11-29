@@ -85,9 +85,13 @@ def serve(port: int, fixture: str, serve_only: bool) -> int:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                env = os.environ.copy()
+                # Do not propagate obsolete launcher account configuration
+                # from the parent shell into the development build.
+                env = {
+                    name: value for name, value in os.environ.items()
+                    if not name.upper().startswith(("LUMINANTS_MICROSOFT_", "LUMINANTS_XBOX_"))
+                }
                 env["LUMINANTS_DATA"] = url
-                env.pop("LUMINANTS_MICROSOFT_CLIENT_SECRET", None)
                 # pnpm.cmd needs the Windows command interpreter; arguments
                 # below are fixed, not derived from user input.
                 command = ["cmd.exe", "/d", "/c", "pnpm", "tauri", "dev"] if os.name == "nt" else ["pnpm", "tauri", "dev"]
