@@ -58,7 +58,7 @@ export default function App() {
     && (phase === 'busy' || phase === 'initializing' || phase === 'error'
       || phase === 'paused' || phase === 'running' || action.kind === 'checking');
   const status = statusLabels[action.kind] ?? t.status.unavailable;
-  const wallpaper = launcher.verifiedBackground ?? bg;
+  const wallpaper = bg;
 
   const controlWindow = (command: 'minimize' | 'close') => {
     if (!launcher.runningInTauri) return;

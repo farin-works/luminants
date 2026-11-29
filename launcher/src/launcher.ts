@@ -296,39 +296,16 @@ export function useLauncher() {
   const [state, setState] = useState<LauncherState>(previewState);
   const [initializing, setInitializing] = useState(runningInTauri);
   const [connected, setConnected] = useState(false);
-  const [verifiedBackground, setVerifiedBackground] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [utilityPending, setUtilityPending] = useState<UtilityCommand | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const stateRef = useRef(state);
   const pendingRef = useRef(false);
-  const backgroundRequestRef = useRef(0);
 
   const applyState = useCallback((payload: unknown) => {
     const next = normalizeState(payload, stateRef.current);
     stateRef.current = next;
-    if (launcherPhase(next.status) === 'error') {
-      backgroundRequestRef.current += 1;
-      setVerifiedBackground(null);
-    }
     setState(next);
-  }, []);
-
-  const refreshVerifiedBackground = useCallback(async (active: () => boolean) => {
-    const request = ++backgroundRequestRef.current;
-    try {
-      const uri = await invoke<string | null>('get_verified_background');
-      if (typeof uri !== 'string' || !/^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(uri)) return;
-      const image = new Image();
-      image.onload = () => {
-        if (active() && request === backgroundRequestRef.current && launcherPhase(stateRef.current.status) !== 'error') {
-          setVerifiedBackground(uri);
-        }
-      };
-      image.src = uri;
-    } catch {
-      // Never display an unverified image on initialization failure.
-    }
   }, []);
 
   useEffect(() => {
@@ -353,9 +330,6 @@ export function useLauncher() {
         const current = await invoke<unknown>('get_launcher_state');
         if (active) applyState(current);
         if (active) setConnected(true);
-        // A remote background is accepted only after the backend verifies its
-        // manifest and bytes; it is never fetched directly from the webview.
-        await refreshVerifiedBackground(() => active);
       } catch (error) {
         if (active) {
           const errorMessage = errorText(error);
@@ -368,7 +342,7 @@ export function useLauncher() {
     };
     void subscribe();
     return () => { active = false; subscriptions.forEach(stop => stop()); };
-  }, [applyState, refreshVerifiedBackground]);
+  }, [applyState]);
 
   // Reconcile transient states with the native owner of the operation.
   // A stale PAUSING IPC response can arrive after the worker published READY.
@@ -407,10 +381,6 @@ export function useLauncher() {
     pendingRef.current = true;
     setPending(action);
     setNotice(null);
-    if (action === 'initialize_launcher') {
-      backgroundRequestRef.current += 1;
-      setVerifiedBackground(null);
-    }
     try {
       const response = await invoke<unknown>(action);
       // A pause/stop response can contain an earlier transitional snapshot.
@@ -419,7 +389,6 @@ export function useLauncher() {
       else applyState(response);
       if (action === 'initialize_launcher') {
         setConnected(true);
-        await refreshVerifiedBackground(() => true);
       }
       return true;
     } catch (error) {
@@ -429,7 +398,7 @@ export function useLauncher() {
       pendingRef.current = false;
       setPending(null);
     }
-  }, [applyState, connected, refreshVerifiedBackground]);
+  }, [applyState, connected]);
 
   const runUtility = useCallback(async (command: UtilityCommand, settings?: GameSettings): Promise<UtilityResult> => {
     if (!runningInTauri || !connected || pendingRef.current) return { ok: false, error: 'Лаунчер занят или недоступен.' };
@@ -464,7 +433,7 @@ export function useLauncher() {
   }, [applyState, connected]);
 
   return {
-    state, initializing, connected, pending, utilityPending, notice, setNotice, runningInTauri, verifiedBackground,
+    state, initializing, connected, pending, utilityPending, notice, setNotice, runningInTauri,
     runAction, runUtility,
   };
 }
