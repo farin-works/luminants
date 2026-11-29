@@ -60,4 +60,4 @@ The sole game manifest is [`src/assets/manifest.json`](../src/assets/manifest.js
 
 Edit and review the configuration, increment the game release revision when its content changes, run `python3 scripts/verify_remote_pins.py` (metadata only), `python3 scripts/generate_fixtures.py` and all tests. Rebuild and distribute the updated app. The repository does not implement an automatic desktop updater; a secure, preferably signed, distribution/update channel is a separate release requirement. See [bundled configuration](bundled-manifest.md) and [acceptance tests](verification.md).
 
-Never publish an executable bundle as release-ready based only on debug builds or metadata tests: Windows and Linux native execution, Minecraft installation, real Java runtime acquisition, game launch and the planned in-game authorization must be tested separately.
+Never publish an executable bundle as release-ready based only on debug builds or metadata tests: Windows and Linux native execution, Minecraft installation, Java 25 acquisition, real Ely.by login/TOTP/session refresh and authenticated Minecraft launch must be tested separately.
