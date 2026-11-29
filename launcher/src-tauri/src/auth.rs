@@ -428,7 +428,6 @@ fn reply(stream: &mut TcpStream, status: u16, message: &str) {
     let _ = stream.flush();
 }
 
-
 /// This response is kept open while native code verifies Microsoft, Xbox and
 /// Minecraft. Nothing here exposes the authorization code or access tokens.
 struct BrowserPage {
@@ -447,6 +446,13 @@ impl BrowserPage {
 
     fn start(mut stream: TcpStream) -> Self {
         let nonce = random_verifier();
+        // Use the same checked-in Luminants mark as the desktop launcher. The
+        // SVG is compiled into the binary; the callback never fetches images
+        // or scripts from another origin.
+        let logo = include_str!("../../src/assets/Luminants_logo.svg").replace(
+            "width=\"3840\" height=\"2160\" viewBox=\"0 0 1920 1080\"",
+            "viewBox=\"165 407 1625 290\" role=\"img\" aria-label=\"LUMINANTS\"",
+        );
         let csp = format!(
             "default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -463,30 +469,32 @@ impl BrowserPage {
         let mut page = Self { stream, nonce };
         let first = format!(
             r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#101014"><title>LUMINANTS · Microsoft</title>
+<script nonce="{nonce}">try{{history.replaceState(null,"",location.pathname);}}catch{{}}</script>
 <style nonce="{nonce}">
 :root{{color-scheme:dark;font-family:Inter,"Segoe UI",system-ui,sans-serif;background:#090b10;color:#f3f5f8}}
-*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px;background:radial-gradient(ellipse at 85% 15%,#2c1520 0,transparent 42%),#090b10}}
-.shell{{width:min(100%,520px);border:1px solid #343944;background:linear-gradient(155deg,#1a1c25,#111319 68%);box-shadow:0 32px 100px #0009;padding:36px 38px 32px;position:relative}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px;background:radial-gradient(ellipse at 76% 12%,#321723 0,transparent 43%),linear-gradient(150deg,#10141e,#090b10 70%)}}
+.shell{{width:min(100%,550px);border:1px solid #363a46;background:linear-gradient(155deg,#1c202a,#111319 68%);box-shadow:0 32px 100px #0009;padding:38px 42px 32px;position:relative}}
 .shell:before{{content:"";position:absolute;left:-1px;top:0;width:56px;height:3px;background:#ff0058}}
-.brand{{font-weight:850;letter-spacing:.2em;font-size:14px}}.brand b{{color:#ff0058}}.meta{{font-size:10px;color:#a1a8b6;letter-spacing:.2em;margin-top:7px}}
+.brand svg{{display:block;width:min(100%,207px);height:40px;overflow:visible}}.meta{{font-size:10px;color:#a1a8b6;letter-spacing:.2em;margin-top:7px}}
 .state{{display:inline-flex;align-items:center;gap:10px;border:1px solid #464a53;padding:8px 11px;margin-top:34px;font-size:11px;font-weight:750;letter-spacing:.1em;color:#e3e6ed}}
 .pulse{{height:8px;width:8px;border:2px solid #ff0058;border-radius:50%;animation:orbit 1.1s linear infinite;border-top-color:transparent}}@keyframes orbit{{to{{transform:rotate(360deg)}}}}
 h1{{font-size:clamp(25px,5vw,32px);letter-spacing:-.045em;font-weight:730;line-height:1.14;margin:20px 0 11px}}
-.description{{line-height:1.55;color:#b8bec8;font-size:14px;margin:0 0 18px}}.identity{{padding:18px 0;border-top:1px solid #343944;margin-top:22px}}
+.description{{line-height:1.55;color:#b8bec8;font-size:14px;margin:0 0 18px}}.identity{{padding:22px 0 0;border-top:1px solid #343944;margin-top:22px}}
 .nickname{{font-size:25px;font-weight:800;letter-spacing:-.04em;overflow-wrap:anywhere}}.identity small{{display:block;color:#9ca4b4;margin-bottom:5px;letter-spacing:.1em;font-size:10px;font-weight:700}}
-.grid{{display:grid;grid-template-columns:minmax(0,1fr);gap:15px;margin-top:22px}}
+.grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:19px 15px;margin-top:23px}}.grid>div:last-child{{grid-column:1/-1}}
 .value{{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#e0e4ee;user-select:text;overflow-wrap:anywhere}}
 .footer{{font-size:12px;border-top:1px solid #343944;padding-top:20px;margin-top:26px;color:#9299a8;line-height:1.55}}
 [data-result="success"] .state{{color:#b8f1d3;border-color:#396756}}[data-result="success"] .pulse{{border:0;background:#57d39a;animation:none}}
 [data-result="error"] .state{{color:#ffb9cb;border-color:#773e54}}[data-result="error"] .pulse{{border:0;background:#ff0058;animation:none}}
-[hidden]{{display:none!important}}@media(max-width:480px){{.shell{{padding:29px 25px}}}}@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
-</style></head><body><main class="shell" id="result" data-result="checking" aria-live="polite"><header><div class="brand"><b>◢</b> LUMINANTS</div><div class="meta">MICROSOFT · JAVA EDITION</div></header>
+[hidden]{{display:none!important}}@media(max-width:480px){{.shell{{padding:29px 25px}}.grid{{grid-template-columns:minmax(0,1fr)}}}}@media(prefers-reduced-motion:reduce){{.pulse{{animation:none}}}}
+</style></head><body><main class="shell" id="result" data-result="checking" aria-live="polite"><header><div class="brand">{logo}</div><div class="meta">MICROSOFT · JAVA EDITION</div></header>
 <div class="state"><span class="pulse" aria-hidden="true"></span><span id="badge">ПРОВЕРКА АККАУНТА</span></div>
 <h1 id="title">Почти готово.</h1><p class="description" id="description">Microsoft подтвердил вход. Проверяем Xbox Live, лицензию Java Edition и профиль Minecraft.</p>
 <section class="identity" id="profile" hidden><small>ИГРОВОЙ ПРОФИЛЬ</small><div class="nickname" id="nickname"></div><div class="grid"><div><small>MINECRAFT UUID</small><div class="value" id="uuid"></div></div><div><small>XBOX XUID</small><div class="value" id="xuid"></div></div><div><small>ЛИЦЕНЗИЯ</small><div class="value">Minecraft Java Edition · подтверждена</div></div></div></section>
 <footer class="footer">После завершения проверки вернитесь в Luminants Launcher. Эта страница не сохраняет токены и данные входа.</footer></main>
-<script nonce="{nonce}">history.replaceState(null,"","/microsoft/callback");</script>"##,
-            nonce = page.nonce
+"##,
+            nonce = page.nonce,
+            logo = logo
         );
         let _ = page.send_chunk(&first);
         page
@@ -506,13 +514,25 @@ h1{{font-size:clamp(25px,5vw,32px);letter-spacing:-.045em;font-weight:730;line-h
             Err(error) => {
                 let (title, description) =
                     if error.contains("does not have Minecraft Java Edition ownership") {
-                        ("Нет лицензии Java Edition.", "Для игры требуется Minecraft Java Edition на этом Microsoft-аккаунте.")
+                        (
+                            "Нет лицензии Java Edition.",
+                            "Для игры требуется Minecraft Java Edition на этом Microsoft-аккаунте.",
+                        )
                     } else if error.contains("profile not found") {
-                        ("Профиль Java не найден.", "Создайте Java-профиль на minecraft.net и повторите вход.")
+                        (
+                            "Профиль Java не найден.",
+                            "Создайте Java-профиль на minecraft.net и повторите вход.",
+                        )
                     } else if error.contains("access_denied") || error.contains("cancel") {
-                        ("Вход отменён.", "Повторите авторизацию из Luminants Launcher.")
+                        (
+                            "Вход отменён.",
+                            "Повторите авторизацию из Luminants Launcher.",
+                        )
                     } else {
-                        ("Не удалось завершить вход.", "Проверьте сообщение об ошибке в лаунчере и повторите попытку.")
+                        (
+                            "Не удалось завершить вход.",
+                            "Проверьте сообщение об ошибке в лаунчере и повторите попытку.",
+                        )
                     };
                 json!({
                     "ok": false, "badge": "ПРОВЕРКА НЕ ПРОЙДЕНА",
@@ -608,7 +628,11 @@ fn wait_for_code(
                 };
                 match parse_callback(&request, &host, redirect.path(), &state) {
                     Callback::Reject(status) => {
-                        reply(&mut stream, status, "Unexpected Microsoft sign-in callback.");
+                        reply(
+                            &mut stream,
+                            status,
+                            "Unexpected Microsoft sign-in callback.",
+                        );
                     }
                     Callback::Done(Ok(code)) => {
                         return Ok((code, BrowserPage::start(stream)));
@@ -757,10 +781,10 @@ async fn minecraft_session(
         return Err("Minecraft profile returned an invalid username or UUID".into());
     }
     let xuid = claims["xid"]
-            .as_str()
-            .or_else(|| xbl["DisplayClaims"]["xui"][0]["xid"].as_str())
-            .unwrap_or("")
-            .to_owned();
+        .as_str()
+        .or_else(|| xbl["DisplayClaims"]["xui"][0]["xid"].as_str())
+        .unwrap_or("")
+        .to_owned();
     let display_xuid = if !xuid.is_empty() && xuid.bytes().all(|byte| byte.is_ascii_digit()) {
         Some(xuid.clone())
     } else {
@@ -830,11 +854,13 @@ pub async fn login_with_client_id(
             .await
             .map_err(|_| "Local Microsoft sign-in listener failed")??;
     let result: Res<Session> = async {
-        let microsoft = exchange_code(&client, client_id, &code, redirect.as_str(), &verifier).await?;
+        let microsoft =
+            exchange_code(&client, client_id, &code, redirect.as_str(), &verifier).await?;
         let session = minecraft_session(&client, client_id, microsoft, None).await?;
         persist_session(&session).await?;
         Ok(session)
-    }.await;
+    }
+    .await;
     page.finish(result.as_ref().map_err(String::as_str));
     result
 }
@@ -1041,6 +1067,9 @@ mod tests {
         assert!(response.contains("Transfer-Encoding: chunked"));
         assert!(response.contains("Content-Security-Policy:"));
         assert!(response.contains("history.replaceState"));
+        assert!(response.contains("location.pathname"));
+        assert!(response.contains("aria-label=\"LUMINANTS\""));
+        assert!(response.contains("viewBox=\"165 407 1625 290\""));
         assert!(response.contains("JavaTester"));
         assert!(response.contains("2535401234567890"));
         assert!(response.contains("0123456789abcdef0123456789abcdef"));
@@ -1068,6 +1097,39 @@ mod tests {
         assert!(response.contains("Нет лицензии Java Edition"));
         assert!(response.contains(r#""ok":false"#));
         assert!(!response.contains(r#""ok":true"#));
+    }
+
+    #[test]
+    fn browser_result_escapes_untrusted_profile_text() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let session = Session {
+                account: Account {
+                    username: "</script><script>window.evil=true</script>".into(),
+                    uuid: "0123456789abcdef0123456789abcdef".into(),
+                    xuid: None,
+                },
+                token: "UNSAFE_TEST_ACCESS_TOKEN".into(),
+                xuid: String::new(),
+                client_id: ID.into(),
+                expires: Instant::now(),
+                refresh_token: Some("UNSAFE_TEST_REFRESH_TOKEN".into()),
+            };
+            BrowserPage::start(stream).finish(Ok(&session));
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        assert!(!response.contains("</script><script>window.evil=true</script>"));
+        assert!(response.contains(r"\u003c/script\u003e"));
+        assert!(!response.contains("UNSAFE_TEST_ACCESS_TOKEN"));
+        assert!(!response.contains("UNSAFE_TEST_REFRESH_TOKEN"));
     }
 
     #[test]
