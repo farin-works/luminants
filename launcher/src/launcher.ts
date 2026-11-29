@@ -23,6 +23,7 @@ export type LauncherAccount = Record<string, unknown> & {
   displayName?: string;
   email?: string;
   uuid?: string;
+  xuid?: string;
 };
 
 export type DownloadProgress = Record<string, unknown> & {
@@ -68,7 +69,8 @@ type ActionName =
   | 'repair_installation'
   | 'pause_download'
   | 'launch_minecraft'
-  | 'login_microsoft';
+  | 'login_microsoft'
+  | 'logout_microsoft';
 
 const object = (value: unknown): RecordLike | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordLike : null;
