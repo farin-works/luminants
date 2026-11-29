@@ -1,0 +1,31 @@
+# Local secrets and developer-specific configuration
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.p12
+**/*.key
+
+# Dependencies and generated build artifacts
+**/node_modules/
+**/dist/
+**/target/
+**/.vite/
+**/coverage/
+**/build/
+**/.cache/
+**/__pycache__/
+**/*.pyc
+**/*.tsbuildinfo
+**/.DS_Store
+**/*.log
+**/*.pid
+
+# Native smoke-test runtime profile, including local storage and salt files
+temps/native-smoke/
+temps/native-smoke-*/
+
+# Locally provisioned development skills and generated schema
+launcher/.agents/
+launcher/src-tauri/gen/schemas/
+launcher/.qa/

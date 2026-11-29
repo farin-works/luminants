@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.DS_Store
+src-tauri/target/
+src-tauri/gen/schemas/
+*.log
+*.pid
+coverage/
+.qa/output/
+.qa/screenshots/
+__pycache__/
+*.pyc
+*.tsbuildinfo

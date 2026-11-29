@@ -1,0 +1,38 @@
+{
+  "identifier": "default",
+  "description": "Main launcher window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://www.minecraft.net/"
+        },
+        {
+          "url": "https://fabricmc.net/"
+        },
+        {
+          "url": "https://t.me/arkfarin"
+        },
+        {
+          "url": "https://github.com/arkfarin"
+        },
+        {
+          "url": "https://www.youtube.com/@MrBeast"
+        },
+        {
+          "url": "https://discord.gg/mABggDeew"
+        }
+      ]
+    },
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-start-dragging"
+  ]
+}
