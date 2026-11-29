@@ -1,12 +1,13 @@
-import { useState, type MouseEvent } from 'react';
-import { Download, LoaderCircle, Minus, Pause, Play, RotateCcw, ScanSearch, Settings, Square, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react';
+import { useEffect, useState, type MouseEvent } from 'react';
+import { Download, LoaderCircle, LogIn, Minus, Pause, Play, RotateCcw, ScanSearch, Settings, ShieldCheck, Square, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import bg from './assets/bg.webp';
 import logo from './assets/Luminants_logo.svg';
 import { getHomeAction, type HomeActionKind } from './home-action';
 import { t } from './i18n';
-import { canEditSettings, launcherPhase, useLauncher } from './launcher';
+import { accountErrorText, canEditSettings, isAuthError, launcherPhase, useLauncher } from './launcher';
 import { SettingsPanel } from './SettingsPanel';
+import { AuthLoadingOverlay, AuthWizard, countryFlag } from './AuthWizard';
 import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { progressView } from './progress-view';
 import { SocialLinks } from './social-links';
@@ -22,6 +23,9 @@ const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], str
   stopping: t.status.stopping,
   retry: t.status.retry,
   repair: t.status.repair,
+  authorize: t.status.authorize,
+  onboarding: t.status.onboarding,
+  checkingAccount: t.status.checkingAccount,
 };
 
 const actionIcons: Record<HomeActionKind, LucideIcon> = {
@@ -29,25 +33,32 @@ const actionIcons: Record<HomeActionKind, LucideIcon> = {
   pause: Pause, pausing: LoaderCircle, resume: Play,
   launching: LoaderCircle, running: Square, stopping: LoaderCircle,
   retry: RotateCcw, repair: Wrench,
+  authorize: LogIn, onboarding: ShieldCheck, checkingAccount: LoaderCircle,
 };
 
 export default function App() {
   const launcher = useLauncher();
-  const [panel, setPanel] = useState<'settings' | 'diagnostics' | null>(null);
+  const [panel, setPanel] = useState<'settings' | 'diagnostics' | 'auth' | null>(null);
+  const [freshWelcome, setFreshWelcome] = useState(false);
+  const [showGreeting, setShowGreeting] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
-  const action = getHomeAction(launcher.state, launcher.initializing, launcher.pending);
+  const action = getHomeAction(launcher.state, launcher.initializing, launcher.pending, {
+    account: launcher.account, loading: launcher.accountLoading || launcher.accountPending === 'get_account_state',
+  });
   const PrimaryIcon = actionIcons[action.kind];
+  const isAccountAction = action.kind === 'authorize' || action.kind === 'onboarding';
   const canAct = launcher.runningInTauri
     && (launcher.connected || action.command === 'initialize_launcher')
-    && action.command !== null
-    && launcher.pending === null && launcher.utilityPending === null;
+    && (action.command !== null || isAccountAction)
+    && launcher.pending === null && launcher.utilityPending === null
+    && launcher.accountPending === null && !launcher.accountLoading;
   const nativeError = launcher.state.error;
   const localError = nativeError && nativeError !== dismissedError
-    ? action.kind === 'resume' ? t.status.interrupted : t.status.failed
+    ? isAuthError(nativeError) ? accountErrorText(nativeError) : action.kind === 'resume' ? t.status.interrupted : t.status.failed
     : null;
   const message = windowError ?? launcher.notice ?? localError;
-  const errorDetails = message === localError ? nativeError : null;
+  const errorDetails = message === localError && nativeError && !isAuthError(nativeError) ? nativeError : null;
 
   const metrics = progressView(launcher.state.progress);
   // The backend counts checked cache hits as processed bytes. Percentages
@@ -56,9 +67,20 @@ export default function App() {
   const phase = launcherPhase(launcher.state.status);
   const showStatus = launcher.runningInTauri
     && (phase === 'busy' || phase === 'initializing' || phase === 'error'
-      || phase === 'paused' || phase === 'running' || action.kind === 'checking');
+      || phase === 'paused' || phase === 'running' || action.kind === 'checking'
+      || isAccountAction || action.kind === 'checkingAccount');
   const status = statusLabels[action.kind] ?? t.status.unavailable;
   const wallpaper = bg;
+
+  useEffect(() => {
+    if (launcher.accountLoading || launcher.account?.status !== 'AUTHENTICATED') {
+      setShowGreeting(false);
+      return;
+    }
+    setShowGreeting(true);
+    const timer = window.setTimeout(() => setShowGreeting(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [launcher.accountLoading, launcher.account?.status, launcher.account?.uuid, freshWelcome]);
 
   const controlWindow = (command: 'minimize' | 'close') => {
     if (!launcher.runningInTauri) return;
@@ -84,6 +106,13 @@ export default function App() {
         <div className="identity" data-tauri-drag-region>
           <div className="identity-logo"><img src={logo} alt={t.brand.logoAlt} draggable={false} /></div>
         </div>
+
+        {showGreeting && launcher.account?.status === 'AUTHENTICATED' && launcher.account.nickname && (
+          <div className="launcher-account-greeting" role="status" aria-live="polite">
+            <span aria-hidden="true">{countryFlag(launcher.account.countryCode)}</span>
+            <span>{freshWelcome ? t.auth.greetingNew : t.auth.greetingReturn}, <strong>{launcher.account.nickname}</strong>!</span>
+          </div>
+        )}
 
         <nav className="window-actions" aria-label={t.controls.launcher}>
           <button type="button" className="window-button" title={t.controls.settings}
@@ -125,20 +154,20 @@ export default function App() {
         </button>
 
         <button type="button" className={`primary-button primary-button--${action.kind} ${isInstallationAction ? 'primary-button--progress' : ''}`}
-          aria-busy={action.kind === 'pausing' || action.kind === 'stopping' || action.kind === 'launching' || (isInstallationAction && action.command === null)}
+          aria-busy={action.kind === 'pausing' || action.kind === 'stopping' || action.kind === 'launching' || action.kind === 'checkingAccount' || (isInstallationAction && action.command === null)}
           aria-label={t.primary[action.kind]
             + (isInstallationAction && launcher.state.progress ? ', ' + t.download.currentStage + ': ' + metrics.stage : '')
             + (isInstallationAction && metrics.percent !== null ? ', ' + t.download.percent + ': ' + Math.round(metrics.percent) + '%'
               + (metrics.percentBasis === 'files' ? ' ' + t.download.filesPercent : '') : '')
             + (isInstallationAction && metrics.amount ? ', ' + t.download.processed + ': ' + metrics.amount : '')}
           disabled={!canAct}
-          onClick={() => { if (canAct && action.command) {
+          onClick={() => { if (!canAct) return; if (isAccountAction) { setPanel('auth'); return; } if (action.command) {
             setDismissedError(null);
             void launcher.runAction(action.command);
           } }}>
           <span className="button-circles" aria-hidden="true" />
           <span className="primary-label" key={action.kind}>
-            <PrimaryIcon className={`primary-icon${['pausing', 'launching', 'stopping', 'checking', 'installing'].includes(action.kind) ? ' primary-icon--busy' : ''}`} size={19} strokeWidth={2.5} aria-hidden="true" />
+            <PrimaryIcon className={`primary-icon${['pausing', 'launching', 'stopping', 'checking', 'checkingAccount', 'installing'].includes(action.kind) ? ' primary-icon--busy' : ''}`} size={19} strokeWidth={2.5} aria-hidden="true" />
             <span>{t.primary[action.kind]}</span>
             {isInstallationAction && metrics.percent !== null && (
               <span className="primary-percent">
@@ -157,8 +186,15 @@ export default function App() {
       </div>
 
       {panel === 'settings' && <SettingsPanel settings={launcher.state.settings} launcher={launcher}
-        canEdit={launcher.connected && !launcher.initializing && launcher.pending === null && canEditSettings(launcher.state.status)} onClose={() => setPanel(null)} />}
+        canEdit={launcher.connected && !launcher.initializing && launcher.pending === null && canEditSettings(launcher.state.status)}
+        onRequestLogin={() => setPanel('auth')} onClose={() => setPanel(null)} />}
       {panel === 'diagnostics' && <DiagnosticsPanel launcher={launcher} onClose={() => setPanel(null)} />}
+      {panel === 'auth' && <AuthWizard launcher={launcher} onClose={() => setPanel(null)} onAuthenticated={firstOnboarding => {
+        setFreshWelcome(firstOnboarding);
+        setDismissedError(launcher.state.error);
+        launcher.setNotice(null);
+      }} />}
+      <AuthLoadingOverlay isAuthenticating={launcher.accountPending === 'login_ely'} />
 
       {message && (
         <div className="launcher-notification" role="alert">

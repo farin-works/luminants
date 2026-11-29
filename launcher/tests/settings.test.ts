@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { canEditSettings, settingsDraft, validateSettingsDraft } from '../src/launcher';
+import { SettingsPanel } from '../src/SettingsPanel';
 
 const current = {
   installationDir: '/games/luminants', javaPath: null, memoryMb: 4096, width: 1280, height: 720,
@@ -8,6 +11,25 @@ const current = {
 const draft = () => settingsDraft(current)!;
 
 describe('launcher settings', () => {
+  it('hides the entire account section for an absent or signed-out Ely.by session', () => {
+    const render = (account: unknown) => renderToStaticMarkup(createElement(SettingsPanel, {
+      settings: current,
+      canEdit: true,
+      launcher: { state: { status: 'READY' }, account, accountLoading: false, accountPending: null, utilityPending: null, connected: true } as unknown as Parameters<typeof SettingsPanel>[0]['launcher'],
+      onClose: () => {},
+      onRequestLogin: () => {},
+    }));
+    for (const missing of [null, { status: 'UNAUTHENTICATED' }]) {
+      const html = render(missing);
+      expect(html).not.toContain('settings-account');
+      expect(html).not.toContain('Перейти на Ely.by');
+      expect(html).toContain('game-settings');
+    }
+    expect(render({ status: 'AUTHENTICATED', nickname: 'Player', uuid: 'a', countryCode: 'KG' }))
+      .toContain('settings-account');
+    expect(render({ status: 'NEEDS_ONBOARDING', nickname: 'Player', uuid: 'a', countryCode: 'KG' }))
+      .toContain('settings-account');
+  });
   it('preserves the complete Rust payload and existing defaults', () => {
     expect(validateSettingsDraft(draft())).toEqual({ settings: current, error: null });
     expect(settingsDraft(null)).toBeNull();

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, FolderOpen, X } from 'lucide-react';
 import { t } from './i18n';
+import { AccountSettings } from './AuthWizard';
 import { settingsDraft, validateSettingsDraft, type LauncherSettings, type SettingsDraft, type useLauncher } from './launcher';
 
 type Launcher = ReturnType<typeof useLauncher>;
@@ -38,8 +39,8 @@ export function PanelDialog({ title, busy, onClose, children, footer, compact = 
   </dialog>;
 }
 
-export function SettingsPanel({ settings, canEdit, launcher, onClose }: {
-  settings: LauncherSettings | null; canEdit: boolean; launcher: Launcher; onClose: () => void;
+export function SettingsPanel({ settings, canEdit, launcher, onClose, onRequestLogin }: {
+  settings: LauncherSettings | null; canEdit: boolean; launcher: Launcher; onClose: () => void; onRequestLogin: () => void;
 }) {
   const [draft, setDraft] = useState(() => settingsDraft(settings));
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +91,9 @@ export function SettingsPanel({ settings, canEdit, launcher, onClose }: {
       </button>
     </div>
   </>}>
+    {launcher.account && launcher.account.status !== 'UNAUTHENTICATED' && (
+      <AccountSettings launcher={launcher} onRequestLogin={onRequestLogin} />
+    )}
     {!draft ? <p className="panel-hint" role="status">{t.panel.settingsUnavailable}</p> : <form id="game-settings" onSubmit={event => { event.preventDefault(); void save(); }} noValidate>
       {!canEdit && <p className="panel-hint" role="status">{t.panel.unavailable}</p>}
       <fieldset disabled={blocked} className="settings-section">

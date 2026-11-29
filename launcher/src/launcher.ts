@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from './i18n';
 
 export type LauncherSettings = Record<string, unknown> & {
   installationDir?: string;
@@ -173,6 +174,23 @@ export type LauncherState = {
   installedMods: Array<string | InstalledMod>;
 };
 
+// Public account metadata only. Credentials and Ely.by tokens stay in the
+// native process/keyring and are never part of launcher-state IPC.
+export type AccountView = {
+  status: 'UNAUTHENTICATED' | 'NEEDS_ONBOARDING' | 'AUTHENTICATED';
+  nickname: string | null;
+  uuid: string | null;
+  countryCode: string | null;
+  acceptedRulesVersion: string | null;
+  acceptedPrivacyVersion: string | null;
+};
+
+export type AccountResult =
+  | { ok: true; account: AccountView }
+  | { ok: false; error: string; requiresTotp: boolean };
+
+type AccountCommand = 'get_account_state' | 'login_ely' | 'complete_onboarding' | 'update_country' | 'logout_ely';
+
 type RecordLike = Record<string, unknown>;
 type ActionName =
   | 'initialize_launcher'
@@ -191,6 +209,26 @@ const take = (record: RecordLike | null, ...keys: string[]): unknown => {
 };
 
 const optionalRecord = (value: unknown): RecordLike | null => object(value);
+
+export function normalizeAccount(value: unknown): AccountView {
+  const raw = object(value);
+  const status = take(raw, 'status');
+  if (status !== 'UNAUTHENTICATED' && status !== 'NEEDS_ONBOARDING' && status !== 'AUTHENTICATED') {
+    throw new Error('Некорректный ответ сервиса аккаунтов.');
+  }
+  const optionalText = (...keys: string[]) => {
+    const field = take(raw, ...keys);
+    return typeof field === 'string' && field.trim() ? field : null;
+  };
+  return {
+    status,
+    nickname: optionalText('nickname'),
+    uuid: optionalText('uuid'),
+    countryCode: optionalText('countryCode', 'country_code'),
+    acceptedRulesVersion: optionalText('acceptedRulesVersion', 'accepted_rules_version'),
+    acceptedPrivacyVersion: optionalText('acceptedPrivacyVersion', 'accepted_privacy_version'),
+  };
+}
 
 const previewState: LauncherState = {
   status: 'PREVIEW',
@@ -246,6 +284,7 @@ const statusPhaseMap: Record<string, LauncherPhase> = {
   running: 'running', playing: 'running', launched: 'running',
   manifest_error: 'error', connection_error: 'error', install_error: 'error',
   download_error: 'error', launch_error: 'error',
+  repair_required: 'error',
   error: 'error', failed: 'error',
 };
 
@@ -292,8 +331,16 @@ const errorText = (error: unknown): string => {
   return 'Не удалось выполнить операцию. Проверьте соединение и повторите попытку.';
 };
 
+const authErrors: Record<string, string> = t.auth.errorMessages;
+export const isAuthError = (message: string) => message in authErrors;
+export const accountErrorText = (message: string) => authErrors[message] ?? message;
+
 export function useLauncher() {
   const [state, setState] = useState<LauncherState>(previewState);
+  const [account, setAccount] = useState<AccountView | null>(null);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountPending, setAccountPending] = useState<AccountCommand | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
   const [initializing, setInitializing] = useState(runningInTauri);
   const [connected, setConnected] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -301,12 +348,82 @@ export function useLauncher() {
   const [notice, setNotice] = useState<string | null>(null);
   const stateRef = useRef(state);
   const pendingRef = useRef(false);
+  const accountPendingRef = useRef(false);
+  const accountInitialCheckRef = useRef(false);
 
   const applyState = useCallback((payload: unknown) => {
     const next = normalizeState(payload, stateRef.current);
     stateRef.current = next;
     setState(next);
   }, []);
+
+  const runAccountCommand = useCallback(async (command: AccountCommand, args?: RecordLike): Promise<AccountResult> => {
+    if (!runningInTauri || accountPendingRef.current) {
+      return { ok: false, error: 'Аккаунт сейчас недоступен или занят.', requiresTotp: false };
+    }
+    if (command !== 'logout_ely' && !isReadyState(stateRef.current.status)) {
+      return { ok: false, error: 'Сначала дождитесь окончания проверки и установки игры.', requiresTotp: false };
+    }
+    accountPendingRef.current = true;
+    setAccountPending(command);
+    setAccountError(null);
+    try {
+      // Rust returns AccountView only; never copy the invoke argument into state or logs.
+      const next = normalizeAccount(await invoke<unknown>(command, args));
+      setAccount(next);
+      return { ok: true, account: next };
+    } catch (error) {
+      const message = errorText(error);
+      const requiresTotp = message.includes('TOTP_REQUIRED') || message.includes('Account protected with two factor auth.');
+      // Remote invalidation may fail after the local secret was already removed.
+      // Refresh local state so the interface never shows a stale signed-in user.
+      if (command === 'logout_ely' && message === 'REMOTE_LOGOUT_FAILED') {
+        try { setAccount(normalizeAccount(await invoke<unknown>('get_account_state'))); }
+        catch { setAccount(null); }
+      }
+      const localized = accountErrorText(message);
+      if (!requiresTotp) setAccountError(localized);
+      return { ok: false, error: requiresTotp ? 'Требуется шестизначный код двухфакторной аутентификации Ely.by.' : localized, requiresTotp };
+    } finally {
+      accountPendingRef.current = false;
+      setAccountPending(null);
+    }
+  }, []);
+
+  const refreshAccount = useCallback(() => runAccountCommand('get_account_state'), [runAccountCommand]);
+  const loginEly = useCallback((username: string, password: string, totp?: string) =>
+    runAccountCommand('login_ely', { username, password, totp: totp || null }), [runAccountCommand]);
+  const completeOnboarding = useCallback((countryCode: string, acceptedRulesVersion: string, acceptedPrivacyVersion: string) =>
+    runAccountCommand('complete_onboarding', { countryCode, acceptedRulesVersion, acceptedPrivacyVersion }), [runAccountCommand]);
+  const updateCountry = useCallback((countryCode: string) =>
+    runAccountCommand('update_country', { countryCode }), [runAccountCommand]);
+  const logoutEly = useCallback(() => runAccountCommand('logout_ely'), [runAccountCommand]);
+
+  // The native launcher owns integrity checks and installation. Only begin
+  // Ely.by session validation once it reports an installed, verified game.
+  // Record the attempt before invoking IPC to avoid overlapping checks when
+  // several READY events arrive from initialization and operation progress.
+  useEffect(() => {
+    if (!runningInTauri || !connected || initializing || !isReadyState(state.status)
+      || accountInitialCheckRef.current) return;
+    accountInitialCheckRef.current = true;
+    setAccountLoading(true);
+    void refreshAccount().finally(() => setAccountLoading(false));
+  }, [connected, initializing, state.status, refreshAccount]);
+
+  // Focus is an opt-in retry for a failed initial/session refresh, not a
+  // background account check during downloads or installation.
+  useEffect(() => {
+    if (!runningInTauri || !connected || !accountError || !isReadyState(state.status)) return;
+    const onFocus = () => { if (!accountPendingRef.current) void refreshAccount(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [connected, accountError, state.status, refreshAccount]);
+
+  useEffect(() => {
+    if (!runningInTauri || launcherPhase(state.status) !== 'ready' || !state.error || !isAuthError(state.error)) return;
+    void refreshAccount();
+  }, [state.status, state.error, refreshAccount]);
 
   useEffect(() => {
     if (!runningInTauri) return;
@@ -392,7 +509,7 @@ export function useLauncher() {
       }
       return true;
     } catch (error) {
-      setNotice(errorText(error));
+      setNotice(accountErrorText(errorText(error)));
       return false;
     } finally {
       pendingRef.current = false;
@@ -435,5 +552,7 @@ export function useLauncher() {
   return {
     state, initializing, connected, pending, utilityPending, notice, setNotice, runningInTauri,
     runAction, runUtility,
+    account, accountLoading, accountPending, accountError,
+    refreshAccount, loginEly, completeOnboarding, updateCountry, logoutEly,
   };
 }

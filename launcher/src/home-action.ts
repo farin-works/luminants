@@ -1,9 +1,10 @@
-import { launcherPhase, stateKey, type LauncherState } from './launcher';
+import { launcherPhase, stateKey, type AccountView, type LauncherState } from './launcher';
 
 export type HomeActionKind =
   | 'install' | 'play' | 'checking' | 'installing'
   | 'pause' | 'pausing' | 'resume'
-  | 'launching' | 'running' | 'stopping' | 'retry' | 'repair';
+  | 'launching' | 'running' | 'stopping' | 'retry' | 'repair'
+  | 'authorize' | 'onboarding' | 'checkingAccount';
 
 export type HomeCommand =
   | 'start_installation' | 'launch_minecraft'
@@ -16,6 +17,7 @@ export function getHomeAction(
   state: Pick<LauncherState, 'status' | 'resumeOperation'>,
   initializing: boolean,
   pending: string | null,
+  auth?: { account: AccountView | null; loading: boolean },
 ): HomeAction {
   const phase = launcherPhase(state.status);
   const status = stateKey(state.status);
@@ -43,7 +45,12 @@ export function getHomeAction(
   if (phase === 'running') return { kind: 'running', command: 'stop_minecraft' };
 
   if (phase === 'installRequired') return { kind: 'install', command: 'start_installation' };
-  if (phase === 'ready') return { kind: 'play', command: 'launch_minecraft' };
+  if (phase === 'ready') {
+    if (auth?.loading) return { kind: 'checkingAccount', command: null };
+    if (auth && (!auth.account || auth.account.status === 'UNAUTHENTICATED')) return { kind: 'authorize', command: null };
+    if (auth?.account?.status === 'NEEDS_ONBOARDING') return { kind: 'onboarding', command: null };
+    return { kind: 'play', command: 'launch_minecraft' };
+  }
 
   if (phase === 'error') {
     if (status === 'manifest_error' || status === 'connection_error') {
