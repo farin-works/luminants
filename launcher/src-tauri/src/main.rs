@@ -1305,6 +1305,11 @@ async fn login_microsoft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherSt
         let mut i = lock(&c);
         i.state.account = Some(session.account.clone());
         i.state.account_warning = None;
+        // AUTH_REQUIRED is reached only after a verified installation.
+        // Once ownership has been checked, the player can launch directly.
+        if i.state.status == "AUTH_REQUIRED" {
+            i.state.status = "READY".into();
+        }
         i.session = Some(session);
     }
     publish(&app, &c);
