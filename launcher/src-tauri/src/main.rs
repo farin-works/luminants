@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod auth;
 mod download;
+mod ely_agent;
 mod engine;
 mod launch_prefix;
 mod manifest;
 use manifest::{Manifest, Res};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -90,6 +91,7 @@ struct InstallCheckpoint {
 struct Core {
     inner: Mutex<Inner>,
     client: reqwest::Client,
+    auth: auth::AuthService,
     config: PathBuf,
     cancel: AtomicBool,
     busy: AtomicBool,
@@ -508,39 +510,33 @@ fn validate_game_args(args: &[String]) -> Res<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-struct LocalLaunchProfile {
-    uuid: String,
+// Game identity is established by Ely.by only. No anonymous fallback may
+// reach Minecraft, including when the secret store or network is unavailable.
+fn game_identity(session: &auth::GameSession) -> BTreeMap<&'static str, String> {
+    BTreeMap::from([
+        ("auth_player_name", session.name.clone()),
+        ("auth_uuid", session.uuid.clone()),
+        ("auth_access_token", session.access_token.clone()),
+        ("user_type", "mojang".into()),
+    ])
 }
-
-// This is an anonymous, device-local bootstrap identity ONLY. It does not
-// represent a licensed Java player. The Fabric mod/backend may authenticate
-// in game later; this launcher does not implement or assert that auth.
-fn local_launch_uuid(config: &Path) -> Res<String> {
-    let file = config.with_file_name("local-launch-profile.json");
-    match std::fs::symlink_metadata(&file) {
-        Ok(meta) if !meta.is_file() || unsafe_filesystem_link(&meta) => {
-            return Err("Unsafe local launch profile".into());
-        }
-        Ok(_) => {
-            let profile: LocalLaunchProfile =
-                serde_json::from_reader(std::fs::File::open(&file).map_err(|e| e.to_string())?)
-                    .map_err(|_| "Invalid local launch profile")?;
-            if profile.uuid.len() == 32 && profile.uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Ok(profile.uuid);
-            }
-            return Err("Invalid local launch UUID".into());
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    let mut bytes = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let uuid = hex::encode(bytes);
-    save_json(&file, &LocalLaunchProfile { uuid: uuid.clone() })?;
-    Ok(uuid)
+fn is_account_launch_error(message: &str) -> bool {
+    matches!(
+        message,
+        "UNAUTHENTICATED"
+            | "SESSION_EXPIRED"
+            | "ONBOARDING_REQUIRED"
+            | "NETWORK_ERROR"
+            | "RATE_LIMITED"
+            | "AUTH_SERVICE_UNAVAILABLE"
+            | "INVALID_AUTH_RESPONSE"
+            | "NO_GAME_PROFILE"
+            | "PROFILE_MISMATCH"
+            | "KEYRING_ERROR"
+            | "CREDENTIALS_CORRUPT"
+            | "ONBOARDING_IO_ERROR"
+            | "ONBOARDING_CORRUPT"
+    )
 }
 fn safe_jvm_option(arg: &str, memory_mb: u32) -> bool {
     if matches!(arg, "-XX:+UseG1GC" | "-XX:+UseStringDeduplication") {
@@ -579,6 +575,7 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
     mut stream: R,
     output: Arc<tokio::sync::Mutex<tokio::fs::File>>,
     label: &'static str,
+    protected_token: Arc<str>,
 ) -> Res<()> {
     // Keep memory bounded even if a mod emits a never-ending line.
     const LINE_LIMIT: usize = 16_384;
@@ -598,6 +595,7 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
                     line.push(b'\n');
                     String::from_utf8_lossy(&line).into_owned()
                 };
+                let safe = redact_token(safe, &protected_token);
                 let mut file = output.lock().await;
                 file.write_all(label.as_bytes())
                     .await
@@ -626,6 +624,7 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
         } else {
             String::from_utf8_lossy(&line).into_owned()
         };
+        let safe = redact_token(safe, &protected_token);
         let mut file = output.lock().await;
         file.write_all(label.as_bytes())
             .await
@@ -636,6 +635,13 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
         file.flush().await.map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+fn redact_token(line: String, token: &str) -> String {
+    if token.is_empty() {
+        line
+    } else {
+        line.replace(token, "[ELY_TOKEN_REDACTED]")
+    }
 }
 fn prepare_game_log(game: &Path) -> Res<std::fs::File> {
     let path = download::safe_join(game, "logs/luminants-launcher.log")?;
@@ -718,11 +724,18 @@ async fn get_recent_game_log(c: State<'_, Shared>) -> Res<RecentGameLog> {
         .await
         .map_err(|e| e.to_string())?
 }
+
+// READY must mean that both the official game artifacts and the pinned Ely.by
+// agent are already present and valid. Never do a network fetch in this check.
+async fn verified_installation(root: &Path, plan: &engine::Plan) -> bool {
+    engine::verify(root, plan).await.is_ok() && ely_agent::verified_agent_path(root).is_ok()
+}
 async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
     let m = manifest::bundled_manifest()?;
     let r = root(&snapshot(c).settings);
     // Never trust a local plan as the source of launch commands; resolve authoritative metadata again before launch.
     let saved: Option<engine::Plan> = read_json(&download::safe_join(&r, "installation.json")?);
+    let had_installation = saved.is_some();
     let candidate = saved.filter(|p| plan_matches_manifest(p, &m));
     let checkpoint = read_checkpoint(&r, &m);
     let official = if candidate.is_some() || checkpoint.is_some() {
@@ -740,9 +753,10 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
         None
     };
     // A locally cached plan is only a hint. READY requires every required
-    // file to pass its checksum and the unknown-mod quarantine to succeed.
+    // file (including authlib-injector) to pass its checksum and the unknown-mod
+    // quarantine to succeed. Legacy installs missing the agent get repaired.
     let ready = match &plan {
-        Some(p) => engine::verify(&r, p).await.is_ok(),
+        Some(p) => verified_installation(&r, p).await,
         None => false,
     };
     let (resume_plan, paused) = if ready {
@@ -778,6 +792,8 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
             "READY"
         } else if paused.is_some() {
             "PAUSED"
+        } else if had_installation {
+            "REPAIR_REQUIRED"
         } else {
             "NOT_INSTALLED"
         }
@@ -795,6 +811,13 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
     }
     publish(app, c);
     Ok(())
+}
+fn startup_operation(status: &str) -> Option<&'static str> {
+    match status {
+        "NOT_INSTALLED" => Some("INSTALLING"),
+        "REPAIR_REQUIRED" => Some("REPAIRING"),
+        _ => None,
+    }
 }
 #[tauri::command]
 async fn initialize_launcher(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
@@ -817,6 +840,15 @@ async fn initialize_launcher(app: AppHandle, c: State<'_, Shared>) -> Res<Launch
         }
         drop(i);
         update(&app, &c, "MANIFEST_ERROR", Some(e));
+    } else {
+        // Managed installation and repair run before account checks. Initial
+        // game setup is independent of Ely.by availability and login state.
+        let operation = startup_operation(&snapshot(&c).status);
+        if let Some(operation) = operation {
+            if let Err(error) = start_operation(app.clone(), c.inner().clone(), operation) {
+                update(&app, &c, "ERROR", Some(error));
+            }
+        }
     }
     Ok(snapshot(&c))
 }
@@ -835,6 +867,45 @@ fn get_launcher_state(app: AppHandle, c: State<'_, Shared>) -> LauncherState {
         publish(&app, &c);
     }
     snapshot(&c)
+}
+#[tauri::command]
+async fn get_account_state(c: State<'_, Shared>) -> Res<auth::AccountView> {
+    c.auth.account_state().await
+}
+#[tauri::command]
+async fn login_ely(
+    c: State<'_, Shared>,
+    username: String,
+    password: String,
+    totp: Option<String>,
+) -> Res<auth::AccountView> {
+    c.auth.login(&username, &password, totp.as_deref()).await
+}
+#[tauri::command]
+async fn complete_onboarding(
+    c: State<'_, Shared>,
+    country_code: String,
+    accepted_rules_version: String,
+    accepted_privacy_version: String,
+) -> Res<auth::AccountView> {
+    c.auth
+        .complete_onboarding(
+            &country_code,
+            &accepted_rules_version,
+            &accepted_privacy_version,
+        )
+        .await
+}
+#[tauri::command]
+async fn update_country(c: State<'_, Shared>, country_code: String) -> Res<auth::AccountView> {
+    c.auth.update_country(&country_code).await
+}
+#[tauri::command]
+async fn logout_ely(c: State<'_, Shared>) -> Res<auth::AccountView> {
+    if lock(&c).state.status == "RUNNING" {
+        return Err("Stop Minecraft before signing out".into());
+    }
+    c.auth.logout().await
 }
 // Cheap on-demand check for deletion while the app remains open. A resumed
 // install always resolves and verifies fresh authoritative metadata as well.
@@ -935,9 +1006,7 @@ async fn save_settings(
             return Err("Cancelled".into());
         }
         let ready = if recognized {
-            engine::verify(&root(&settings), plan.as_ref().ok_or("Missing plan")?)
-                .await
-                .is_ok()
+            verified_installation(&root(&settings), plan.as_ref().ok_or("Missing plan")?).await
         } else {
             false
         };
@@ -1087,6 +1156,11 @@ async fn installation(app: &AppHandle, c: &Core) -> Res<()> {
         },
     )
     .await?;
+    // The agent belongs to the installation, not the first authenticated
+    // launch. Download and SHA-256-verify it even if the user is signed out.
+    progress(app, c, "Authlib-injector", 0, 1, 0, 0, 0, start);
+    download::cancellable(&c.cancel, ely_agent::ensure_agent(&c.client, &r)).await??;
+    progress(app, c, "Authlib-injector", 1, 1, 0, 0, 0, start);
     save_json(&download::safe_join(&r, "installation.json")?, &plan)?;
     {
         let mut i = lock(c);
@@ -1188,7 +1262,7 @@ fn start_operation(app: AppHandle, c: Shared, status: &str) -> Res<LauncherState
         // installation's READY state if the requested pause came too early.
         let still_ready = if result.is_err() {
             match previous_plan {
-                Some(plan) => engine::verify(&root(&settings), &plan).await.is_ok(),
+                Some(plan) => verified_installation(&root(&settings), &plan).await,
                 None => false,
             }
         } else {
@@ -1340,12 +1414,15 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
             i.state.settings.clone(),
         )
     };
-    // Always verify the bundled game configuration and installed artifact
-    // hashes before launching. This is NOT a Minecraft ownership check.
+    // Check managed game files before consulting Ely.by.
     require_bundled_manifest(&m)?;
     let r = root(&s);
     let plan = engine::resolve(&c.client, &m).await?;
     engine::verify(&r, &plan).await?;
+    // Offline only: if it disappeared while the launcher was open, request
+    // repair instead of silently downloading during Play.
+    let agent = ely_agent::verified_agent_path(&r)?;
+    let session = c.auth.game_session().await?;
     let exe = if cfg!(windows) { "java.exe" } else { "java" };
     let managed = download::safe_join(&r, &format!("runtime/java25/bin/{exe}"))?;
     let java = match s.java_path.clone() {
@@ -1372,12 +1449,7 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let native_temp = tempfile::tempdir_in(&native_root).map_err(|e| e.to_string())?;
     let natives = native_temp.path().to_path_buf();
     engine::extract_natives(&r, &plan, &natives)?;
-    let local_uuid = local_launch_uuid(&c.config)?;
-    // These placeholders only bootstrap Java in a local, anonymous session.
-    // They are never presented as a verified Minecraft Java identity. The
-    // future Fabric mod must implement its own game/backend authentication.
-    let vars = BTreeMap::from([
-        ("auth_player_name", "Luminants".into()),
+    let mut vars = BTreeMap::from([
         (
             "version_name",
             format!(
@@ -1391,11 +1463,8 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
             r.join("assets").to_string_lossy().into_owned(),
         ),
         ("assets_index_name", plan.asset_index.clone()),
-        ("auth_uuid", local_uuid),
-        ("auth_access_token", "0".into()),
         ("clientid", "00000000-0000-0000-0000-000000000000".into()),
         ("auth_xuid", "".into()),
-        ("user_type", "legacy".into()),
         ("version_type", "release".into()),
         ("natives_directory", natives.to_string_lossy().into_owned()),
         ("launcher_name", "Luminants".into()),
@@ -1404,6 +1473,7 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         ("resolution_width", s.width.to_string()),
         ("resolution_height", s.height.to_string()),
     ]);
+    vars.extend(game_identity(&session));
     let log = prepare_game_log(&r)?;
     let log = Arc::new(tokio::sync::Mutex::new(tokio::fs::File::from_std(log)));
     let prefix = launch_prefix::parse(&s.launch_prefix)?;
@@ -1413,7 +1483,10 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         .cloned()
         .unwrap_or_else(|| java.clone());
     let mut command = launch_prefix::command(&java, &prefix);
-    let mut jvm_args = vec![format!("-Xmx{}M", s.memory_mb)];
+    let mut jvm_args = vec![
+        format!("-javaagent:{}=ely.by", agent.display()),
+        format!("-Xmx{}M", s.memory_mb),
+    ];
     jvm_args.extend(s.jvm_args.iter().cloned());
     jvm_args.extend(engine::substitute(&plan.jvm, &vars)?);
     let mut _jvm_argfile = None;
@@ -1475,8 +1548,19 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         .map_err(|e| format!("Could not start {executable}: {e}"))?;
     let stdout = child.stdout.take().ok_or("Could not capture game output")?;
     let stderr = child.stderr.take().ok_or("Could not capture game errors")?;
-    let out = tokio::spawn(capture_game_stream(stdout, log.clone(), "stdout: "));
-    let err = tokio::spawn(capture_game_stream(stderr, log.clone(), "stderr: "));
+    let protected_token: Arc<str> = Arc::from(session.access_token);
+    let out = tokio::spawn(capture_game_stream(
+        stdout,
+        log.clone(),
+        "stdout: ",
+        protected_token.clone(),
+    ));
+    let err = tokio::spawn(capture_game_stream(
+        stderr,
+        log.clone(),
+        "stderr: ",
+        protected_token,
+    ));
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
     *c.game_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
     update(app, c, "RUNNING", None);
@@ -1521,6 +1605,10 @@ fn launch_minecraft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> 
     tauri::async_runtime::spawn(async move {
         match launch(&app, &c).await {
             Ok(()) => update(&app, &c, "READY", None),
+            Err(e) if e == ely_agent::AGENT_REPAIR_REQUIRED => {
+                update(&app, &c, "REPAIR_REQUIRED", Some(e))
+            }
+            Err(e) if is_account_launch_error(&e) => update(&app, &c, "READY", Some(e)),
             Err(e) => update(&app, &c, "ERROR", Some(e)),
         }
         c.busy.store(false, Ordering::SeqCst);
@@ -1829,6 +1917,13 @@ fn main() {
                     checkpoint: None,
                 }),
                 client: download::client().map_err(std::io::Error::other)?,
+                auth: auth::AuthService::new(
+                    config
+                        .parent()
+                        .ok_or("Missing config directory")?
+                        .to_path_buf(),
+                )
+                .map_err(std::io::Error::other)?,
                 config,
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
@@ -1841,6 +1936,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             initialize_launcher,
             get_launcher_state,
+            get_account_state,
+            login_ely,
+            complete_onboarding,
+            update_country,
+            logout_ely,
             start_installation,
             repair_installation,
             pause_download,
@@ -1994,20 +2094,59 @@ mod settings_tests {
     }
 
     #[test]
-    fn local_bootstrap_uuid_is_persistent_and_is_not_an_entitlement() {
-        let sandbox = tempfile::tempdir().unwrap();
-        let config = sandbox.path().join("settings.json");
-        let first = local_launch_uuid(&config).unwrap();
-        assert_eq!(first.len(), 32);
-        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(local_launch_uuid(&config).unwrap(), first);
-        let file = sandbox.path().join("local-launch-profile.json");
-        let content = std::fs::read_to_string(&file).unwrap();
-        assert!(content.contains(&first));
-        assert!(!content.contains("access_token"));
-        assert!(!content.contains("refresh_token"));
-        std::fs::write(&file, r#"{"uuid":"invalid"}"#).unwrap();
-        assert!(local_launch_uuid(&config).is_err());
+    fn game_log_redacts_access_token() {
+        let secret = "sensitive-session-value";
+        assert_eq!(
+            redact_token(format!("Minecraft: --accessToken={secret}"), secret),
+            "Minecraft: --accessToken=[ELY_TOKEN_REDACTED]"
+        );
+        assert_eq!(
+            redact_token("ordinary line".into(), secret),
+            "ordinary line"
+        );
+    }
+    #[test]
+    fn failed_ely_auth_is_not_mistaken_for_corrupted_game() {
+        assert!(is_account_launch_error("SESSION_EXPIRED"));
+        assert!(is_account_launch_error("NETWORK_ERROR"));
+        assert!(is_account_launch_error("ONBOARDING_REQUIRED"));
+        assert!(!is_account_launch_error("Minecraft classpath corrupted"));
+        assert!(!is_account_launch_error(ely_agent::AGENT_REPAIR_REQUIRED));
+    }
+    #[test]
+    fn game_startup_installs_or_repairs_before_account_use() {
+        assert_eq!(startup_operation("NOT_INSTALLED"), Some("INSTALLING"));
+        assert_eq!(startup_operation("REPAIR_REQUIRED"), Some("REPAIRING"));
+        assert_eq!(startup_operation("READY"), None);
+        assert_eq!(startup_operation("PAUSED"), None);
+    }
+    #[test]
+    fn complete_game_without_pinned_authlib_agent_is_not_ready() {
+        use sha1::{Digest, Sha1};
+        let game = tempfile::tempdir().unwrap();
+        std::fs::create_dir(game.path().join("mods")).unwrap();
+        std::fs::write(game.path().join("mods/example.jar"), b"fixture bytes").unwrap();
+        let plan = engine::Plan {
+            revision: "fixture".into(),
+            artifacts: vec![engine::Artifact {
+                path: "mods/example.jar".into(),
+                url: "https://cdn.modrinth.com/fixture".into(),
+                hash: hex::encode(Sha1::digest(b"fixture bytes")),
+                size: Some(13),
+            }],
+            classpath: vec![],
+            main_class: String::new(),
+            jvm: vec![],
+            game: vec![],
+            asset_index: String::new(),
+            java: None,
+        };
+        assert!(tauri::async_runtime::block_on(engine::verify(game.path(), &plan)).is_ok());
+        assert!(!tauri::async_runtime::block_on(verified_installation(
+            game.path(),
+            &plan
+        )));
+        assert_eq!(startup_operation("REPAIR_REQUIRED"), Some("REPAIRING"));
     }
     #[test]
     fn existing_settings_without_game_args_keep_their_values() {
