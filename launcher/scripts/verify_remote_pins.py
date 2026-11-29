@@ -11,7 +11,7 @@ import sys
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MANIFEST = json.loads((ROOT / "mock/manifest.json").read_text())
+MANIFEST = json.loads((ROOT / "src/assets/manifest.json").read_text())
 AUDIT = json.loads((ROOT / "mock/pins-audit.json").read_text())
 HEADERS = {"User-Agent": "LuminantsLauncher-metadata-check/0.1"}
 
@@ -50,7 +50,7 @@ def check():
     pinned = {record["id"]: record for record in MANIFEST["mods"]}
     ids = {entry["id"]: entry["modrinthVersionId"] for entry in AUDIT}
     by_project = {entry["projectId"]: entry["id"] for entry in AUDIT}
-    if set(ids) != set(pinned) or len(pinned) != 7:
+    if set(ids) != set(pinned) or not pinned:
         raise RuntimeError("Pin audit is incomplete")
     for entry in AUDIT:
         info = get_json(f"https://api.modrinth.com/v2/version/{entry['modrinthVersionId']}")

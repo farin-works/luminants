@@ -64,7 +64,7 @@ async function waitForUi() {
 }
 
 async function inspect(width, height) {
-  const result = await evaluate("(() => { const c = document.querySelector('.primary-button').getBoundingClientRect(); const m = document.querySelector('.resource-button').getBoundingClientRect(); const l = document.querySelector('.identity-logo').getBoundingClientRect(); const bg = getComputedStyle(document.querySelector('.wallpaper')).backgroundImage; return { docW: document.documentElement.scrollWidth, docH: document.documentElement.scrollHeight, ctaX: c.x, ctaY: c.y, ctaW: c.width, ctaH: c.height, menuX: m.x, logoX: l.x, background: bg.includes('bg-'), text: document.querySelector('.primary-button').textContent.trim(), broken: [...document.querySelectorAll('img')].filter(x => !x.complete || !x.naturalWidth).length }; })()");
+  const result = await evaluate("(() => { const c = document.querySelector('.primary-button').getBoundingClientRect(); const m = document.querySelector('.diagnostics-button').getBoundingClientRect(); const l = document.querySelector('.identity-logo').getBoundingClientRect(); const bg = getComputedStyle(document.querySelector('.wallpaper')).backgroundImage; return { docW: document.documentElement.scrollWidth, docH: document.documentElement.scrollHeight, ctaX: c.x, ctaY: c.y, ctaW: c.width, ctaH: c.height, menuX: m.x, logoX: l.x, background: bg.includes('bg-'), text: document.querySelector('.primary-button').textContent.trim(), broken: [...document.querySelectorAll('img')].filter(x => !x.complete || !x.naturalWidth).length }; })()");
   if (result.docW > width + 1 || result.docH > height + 1 || result.broken || !result.background ||
       result.ctaX + result.ctaW > width || result.ctaY + result.ctaH > height || result.menuX >= result.ctaX ||
       result.logoX >= result.menuX || result.text !== 'УСТАНОВИТЬ') {
@@ -145,7 +145,7 @@ try {
     await inspectSocials();
   }
   // Synthetic in-browser IPC checks; no game, Java or mod downloads.
-  await command('Page.addScriptToEvaluateOnNewDocument', { source: "(() => {\n  window.isTauri = true;\n  let state = { status: 'NOT_INSTALLED', error: null, progress: null, settings: { installationDir: '/tmp/luminants-game', javaPath: null, memoryMb: 4096, width: 1280, height: 720, closeOnLaunch: false, fullscreen: false, jvmArgs: [], gameArgs: [] }, installedMods: [{ id: 'fabric-api', version: '0.1', installed: true }] };\n  let erased = false;\n  const callbacks = new Map(), listeners = new Map();\n  let counter = 0;\n  window.__fixtureCalls = [];\n  window.__fixtureLinks = [];\n  window.__setFixture = (status, progress = null) => {\n    erased = false;\n    state = { ...state, status, progress };\n    listeners.get('launcher-state')?.({ payload: state });\n  };\n  window.__deleteAllFiles = () => { erased = true; };\n  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };\n  window.__TAURI_INTERNALS__ = {\n    transformCallback(callback) { const id = ++counter; callbacks.set(id, callback); return id; },\n    async invoke(command, args = {}) {\n      window.__fixtureCalls.push(command);\n      if (command === 'plugin:event|listen') { listeners.set(args.event, callbacks.get(args.handler)); return ++counter; }\n      if (command === 'plugin:event|unlisten') return null;\n      if (command === 'plugin:opener|open_url') { window.__fixtureLinks.push(args.url); return null; }\n      if (command === 'get_verified_background') throw new Error('Fixture has no remote background');\n      if (command === 'save_settings') { state = { ...state, settings: args.settings }; listeners.get('launcher-state')?.({ payload: state }); return state.settings; }\n      if (command === 'choose_installation_dir') return '/tmp/luminants-chosen';\n      if (command === 'open_installation_directory' || command === 'open_game_logs_directory') return null;\n      if (command === 'initialize_launcher') return state;\n      if (command === 'get_launcher_state') {\n        if (erased && state.status === 'PAUSED') state = { ...state, status: 'NOT_INSTALLED', progress: null };\n        return state;\n      }\n      if (command === 'start_installation') { state = { ...state, status: 'INSTALLING' }; return state; }\n      if (command === 'pause_download') { state = { ...state, status: 'PAUSING' }; return state; }\n      if (command === 'launch_minecraft') { state = { ...state, status: 'RUNNING' }; return state; }\n      throw new Error('Unexpected fixture command: ' + command);\n    },\n  };\n})()" });
+  await command('Page.addScriptToEvaluateOnNewDocument', { source: "(() => {\n  window.isTauri = true;\n  let state = { status: 'NOT_INSTALLED', error: null, progress: null, settings: { installationDir: '/tmp/luminants-game', javaPath: null, memoryMb: 4096, width: 1280, height: 720, closeOnLaunch: false, fullscreen: false, jvmArgs: [], gameArgs: [] }, installedMods: [{ id: 'fabric-api', version: '0.1', installed: true }] };\n  let erased = false;\n  const callbacks = new Map(), listeners = new Map();\n  let counter = 0;\n  window.__fixtureCalls = [];\n  window.__fixtureLinks = [];\n  window.__setFixture = (status, progress = null) => {\n    erased = false;\n    state = { ...state, status, progress };\n    listeners.get('launcher-state')?.({ payload: state });\n  };\n  window.__deleteAllFiles = () => { erased = true; };\n  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };\n  window.__TAURI_INTERNALS__ = {\n    transformCallback(callback) { const id = ++counter; callbacks.set(id, callback); return id; },\n    async invoke(command, args = {}) {\n      window.__fixtureCalls.push(command);\n      if (command === 'plugin:event|listen') { listeners.set(args.event, callbacks.get(args.handler)); return ++counter; }\n      if (command === 'plugin:event|unlisten') return null;\n      if (command === 'plugin:opener|open_url') { window.__fixtureLinks.push(args.url); return null; }\n      if (command === 'save_settings') { state = { ...state, settings: args.settings }; listeners.get('launcher-state')?.({ payload: state }); return state.settings; }\n      if (command === 'choose_installation_dir') return '/tmp/luminants-chosen';\n      if (command === 'open_installation_directory' || command === 'open_game_logs_directory') return null;\n      if (command === 'get_recent_game_log') return { text: 'stdout: smoke log\\n', truncated: false };\n      if (command === 'initialize_launcher') return state;\n      if (command === 'get_launcher_state') {\n        if (erased && state.status === 'PAUSED') state = { ...state, status: 'NOT_INSTALLED', progress: null };\n        return state;\n      }\n      if (command === 'start_installation') { state = { ...state, status: 'INSTALLING' }; return state; }\n      if (command === 'pause_download') { state = { ...state, status: 'PAUSING' }; return state; }\n      if (command === 'launch_minecraft') { state = { ...state, status: 'RUNNING' }; return state; }\n      if (command === 'stop_minecraft') { state = { ...state, status: 'READY' }; return state; }\n      throw new Error('Unexpected fixture command: ' + command);\n    },\n  };\n})()" });
   await command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 760, deviceScaleFactor: 1, mobile: false });
   await command('Page.navigate', { url });
   await waitForUi();
@@ -193,10 +193,10 @@ try {
     const rect = dialog?.getBoundingClientRect();
     return { open: dialog?.open, title: dialog?.querySelector('h2')?.textContent,
       memory: dialog?.querySelector('input[type=number]')?.value,
-      gameArgs: !!dialog?.querySelector('input[placeholder^="--quickPlayMultiplayer"]'),
+      advanced: !!dialog?.querySelector('details.settings-advanced'),
       fits: !!rect && rect.top >= 0 && rect.bottom <= innerHeight + 1 };
   })()`);
-  if (!panel.open || panel.title !== 'Настройки' || panel.memory !== '4096' || !panel.gameArgs || !panel.fits) {
+  if (!panel.open || panel.title !== 'Настройки' || panel.memory !== '4096' || !panel.advanced || !panel.fits) {
     throw new Error('Settings dialog mismatch: ' + JSON.stringify(panel));
   }
   const { data: settingsImage } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -212,29 +212,29 @@ try {
   if (!saved.saved) throw new Error('Settings save IPC was not invoked: ' + JSON.stringify(saved));
   console.log('PASS settings dialog and native save-settings IPC');
 
-  await evaluate("document.querySelector('.resource-button').click()");
+  await evaluate("document.querySelector('.diagnostics-button').click()");
   await sleep(90);
   panel = await evaluate(`(() => {
     const dialog = document.querySelector('dialog.launcher-panel');
     const rect = dialog?.getBoundingClientRect();
     return { open: dialog?.open, title: dialog?.querySelector('h2')?.textContent,
-      mods: dialog?.querySelectorAll('.resource-mods li').length,
-      folderButton: !!dialog?.querySelector('.resource-actions button'),
+      console: !!dialog?.querySelector('.diagnostics-console'),
+      copyButton: !!dialog?.querySelector('.diagnostics-controls button'),
       fits: !!rect && rect.top >= 0 && rect.bottom <= innerHeight + 1 };
   })()`);
-  if (!panel.open || panel.title !== 'Файлы и ресурсы' || panel.mods !== 1 || !panel.folderButton || !panel.fits) {
+  if (!panel.open || panel.title !== 'Диагностика' || !panel.console || !panel.copyButton || !panel.fits) {
     throw new Error('Resources dialog mismatch: ' + JSON.stringify(panel));
   }
   const { data: resourcesImage } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-  await writeFile(join(images, 'resources-1280x760.png'), Buffer.from(resourcesImage, 'base64'));
+  await writeFile(join(images, 'diagnostics-1280x760.png'), Buffer.from(resourcesImage, 'base64'));
   await evaluate("document.querySelector('dialog.launcher-panel .panel-close').click()");
   await sleep(80);
-  console.log('PASS adjacent resources menu and installed-mod list');
+  console.log('PASS adjacent diagnostics console and copy controls');
 
   await evaluate("document.querySelector('.primary-button').click()");
   await sleep(100);
   button = await evaluate("({ text: document.querySelector('.primary-button')?.textContent.trim(), disabled: document.querySelector('.primary-button')?.disabled, called: window.__fixtureCalls.includes('launch_minecraft') })");
-  if (button.text !== 'ИГРА ЗАПУЩЕНА' || !button.disabled || !button.called) throw new Error('Wrong running UI: ' + JSON.stringify(button));
+  if (button.text !== 'ЗАКРЫТЬ' || button.disabled || !button.called) throw new Error('Wrong running UI: ' + JSON.stringify(button));
   console.log('PASS READY directly launches through IPC');
   if (exceptions.length) throw new Error('Browser JS exceptions: ' + exceptions.join('; '));
   console.log('PASS all home screen checks');

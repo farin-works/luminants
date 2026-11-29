@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Read-only file acceptance gate for an EXISTING Minecraft installation.
 
-The manifest must already have been independently verified as genuine and
-signed. This command is a hash/allowlist oracle, NOT signature verification and
-not evidence that Minecraft launched or that an account owns the game.
+Use the manifest bundled in this project's assets. This command is a
+hash/allowlist oracle, NOT evidence that Minecraft launched or that an
+account owns the game.
 """
 
 import argparse
@@ -14,10 +14,11 @@ import stat
 import sys
 import zipfile
 
-REQUIRED = frozenset((
-    "fabric-api", "sodium", "iris", "entity-culling", "ferritecore", "lithium",
-    "immediatelyfast",
-))
+REQUIRED = frozenset(
+    item["id"] for item in json.loads(
+        (Path(__file__).resolve().parents[1] / "src/assets/manifest.json").read_text(encoding="utf-8")
+    )["mods"]
+)
 BLOCKED_EXTENSIONS = (".jar", ".class", ".exe", ".dll", ".so", ".dylib")
 
 
@@ -84,8 +85,8 @@ def audit(game: Path, manifest: dict, previous_packs: dict | None = None) -> dic
     if game.is_symlink() or not game.is_dir():
         raise ValueError("Game root must be an existing regular directory")
     mods = manifest.get("mods")
-    if not isinstance(mods, list) or len(mods) != 7 or {m.get("id") for m in mods} != REQUIRED:
-        raise ValueError("Manifest must contain exactly seven recognized mods")
+    if not isinstance(mods, list) or len(mods) != len(REQUIRED) or {m.get("id") for m in mods} != REQUIRED:
+        raise ValueError("Manifest mod list does not match the bundled game configuration")
     packs = manifest.get("resourcePacks", {}).get("managed", [])
     if not isinstance(packs, list):
         raise ValueError("Invalid managed resource pack policy")

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "mock-mod-integrity-test",
-  "revisionNumber": 5,
+  "revisionNumber": 4,
   "channel": "stable",
   "minLauncherVersion": "0.1.0",
   "minecraft": {
@@ -65,13 +65,10 @@
     "managed": [],
     "allowUserPacks": true
   },
-  "appearance": {
-    "background": {
-      "url": "http://127.0.0.1:8765/assets/bg.webp",
-      "sha256": "35084510076539de7126e73e6ab3f8cf96121c6262430b70c9829caedc36385a"
-    }
-  },
   "security": {
-    "unknownMods": "quarantine"
+    "unknownMods": "quarantine",
+    "assetHosts": [
+      "cdn.modrinth.com"
+    ]
   }
 }
