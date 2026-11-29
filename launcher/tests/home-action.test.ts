@@ -19,7 +19,9 @@ describe('главная кнопка лаунчера', () => {
     expect(getHomeAction(state('REPAIRING'), false, null).kind).toBe('pause');
     expect(getHomeAction(state('PAUSING'), false, null).command).toBeNull();
     expect(getHomeAction(state('INSTALLING'), false, 'pause_download').command).toBeNull();
-    expect(getHomeAction(state('RUNNING'), false, null).command).toBeNull();
+    expect(getHomeAction(state('RUNNING'), false, null)).toEqual({ kind: 'running', command: 'stop_minecraft' });
+    expect(getHomeAction(state('RUNNING'), false, 'stop_minecraft')).toEqual({ kind: 'stopping', command: null });
+    expect(getHomeAction(state('STOPPING'), false, null)).toEqual({ kind: 'stopping', command: null });
     expect(getHomeAction(state('READY'), false, 'launch_minecraft').command).toBeNull();
   });
   it('после перезапуска восстанавливает паузу из Rust, а после удаления данных предлагает установку', () => {

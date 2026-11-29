@@ -3,7 +3,7 @@ import { canEditSettings, settingsDraft, validateSettingsDraft } from '../src/la
 
 const current = {
   installationDir: '/games/luminants', javaPath: null, memoryMb: 4096, width: 1280, height: 720,
-  fullscreen: false, closeOnLaunch: false, jvmArgs: ['-XX:+UseG1GC'], gameArgs: [],
+  fullscreen: false, closeOnLaunch: false, launchPrefix: '', jvmArgs: ['-XX:+UseG1GC'], gameArgs: [],
 };
 const draft = () => settingsDraft(current)!;
 
@@ -20,6 +20,27 @@ describe('launcher settings', () => {
         width: 1920, height: 1080, jvmArgs: ['-Xms512M', '-XX:+UseG1GC'] },
     });
   });
+  it('saves launch options before and after %command%', () => {
+    expect(settingsDraft({ ...current, launchPrefix: undefined })?.launchPrefix).toBe('');
+    for (const launchPrefix of ['prime-run %command%', '__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia %command%', 'MANGOHUD=1 gamemoderun %command% --option 1', '%command% --quickPlayMultiplayer play.example.org:25565', 'KEY="value with spaces" "/opt/my wrapper/bin/run" %command% --label "two words"']) {
+      const result = validateSettingsDraft({ ...draft(), launchPrefix });
+      expect(result.error, launchPrefix).toBeNull();
+      expect(settingsDraft(result.settings)?.launchPrefix).toBe(launchPrefix);
+    }
+    for (const launchPrefix of ['prime-run', 'prime-run %command% %command%', 'KEY=value', 'BAD-NAME=value %command%', 'KEY="unclosed %command%', 'JAVA_TOOL_OPTIONS=-javaagent:evil.jar %command%', '%command% --username Admin', '%command% --accessToken=x', '%command% --gameDir=/tmp/other', '%command% --fullscreen']) {
+      expect(validateSettingsDraft({ ...draft(), launchPrefix }).error, launchPrefix).toBe('launchPrefix');
+    }
+  });
+  it('migrates old gameArgs into the unified field, without duplicate arguments', () => {
+    const legacy = { ...current, launchPrefix: 'prime-run %command%', gameArgs: ['--quickPlaySingleplayer', 'my_world'] };
+    const edited = settingsDraft(legacy)!;
+    expect(edited.launchPrefix).toBe('prime-run %command% --quickPlaySingleplayer my_world');
+    const saved = validateSettingsDraft(edited);
+    expect(saved.error).toBeNull();
+    expect(saved.settings?.gameArgs).toEqual([]);
+    expect(settingsDraft(saved.settings)?.launchPrefix).toBe(edited.launchPrefix);
+    expect(settingsDraft({ ...legacy, launchPrefix: '' })?.launchPrefix).toBe('%command% --quickPlaySingleplayer my_world');
+  });
   it('rejects invalid memory, resolution, and empty directory', () => {
     for (const memoryMb of ['', '1023', '65537', '1024.5', '1e4']) expect(validateSettingsDraft({ ...draft(), memoryMb }).error).toBe('memory');
     expect(validateSettingsDraft({ ...draft(), width: '319' }).error).toBe('resolution');
@@ -31,16 +52,6 @@ describe('launcher settings', () => {
       expect(validateSettingsDraft({ ...draft(), jvmArgs }).error).toBe('jvm');
     }
     expect(validateSettingsDraft({ ...draft(), jvmArgs: '-Xms4096M -XX:MaxGCPauseMillis=500 -XX:ConcGCThreads=1' }).error).toBeNull();
-  });
-  it('accepts only supported quick play options and preserves them on reload', () => {
-    for (const gameArgs of ['--quickPlayMultiplayer play.example.org:25565', '--quickPlaySingleplayer my_world', '--quickPlayRealms 123']) {
-      const result = validateSettingsDraft({ ...draft(), gameArgs });
-      expect(result.error).toBeNull();
-      expect(settingsDraft(result.settings)?.gameArgs).toBe(gameArgs);
-    }
-    for (const gameArgs of ['--username Admin', '--quickPlaySingleplayer ../world', '--quickPlayMultiplayer -invalid', '--quickPlayRealms xyz', '--quickPlayMultiplayer host --quickPlayRealms 1']) {
-      expect(validateSettingsDraft({ ...draft(), gameArgs }).error).toBe('gameArgs');
-    }
   });
   it('does not allow changing installation settings during operations or paused checkpoints', () => {
     for (const status of ['INSTALLING', 'PAUSED', 'RUNNING', 'MIGRATING', 'LAUNCHING', 'INITIALIZING', 'PREVIEW']) expect(canEditSettings(status), status).toBe(false);

@@ -1,13 +1,13 @@
 import { useState, type MouseEvent } from 'react';
-import { Menu, Minus, Settings, X } from 'lucide-react';
+import { Download, LoaderCircle, Minus, Pause, Play, RotateCcw, ScanSearch, Settings, Square, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import bg from './assets/bg.webp';
 import logo from './assets/Luminants_logo.svg';
-import { getHomeAction } from './home-action';
+import { getHomeAction, type HomeActionKind } from './home-action';
 import { t } from './i18n';
 import { canEditSettings, launcherPhase, useLauncher } from './launcher';
 import { SettingsPanel } from './SettingsPanel';
-import { ResourcesPanel } from './ResourcesPanel';
+import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { progressView } from './progress-view';
 import { SocialLinks } from './social-links';
 
@@ -19,16 +19,25 @@ const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], str
   resume: t.status.resume,
   launching: t.status.launching,
   running: t.status.running,
+  stopping: t.status.stopping,
   retry: t.status.retry,
   repair: t.status.repair,
 };
 
+const actionIcons: Record<HomeActionKind, LucideIcon> = {
+  install: Download, play: Play, checking: ScanSearch, installing: LoaderCircle,
+  pause: Pause, pausing: LoaderCircle, resume: Play,
+  launching: LoaderCircle, running: Square, stopping: LoaderCircle,
+  retry: RotateCcw, repair: Wrench,
+};
+
 export default function App() {
   const launcher = useLauncher();
-  const [panel, setPanel] = useState<'settings' | 'resources' | null>(null);
+  const [panel, setPanel] = useState<'settings' | 'diagnostics' | null>(null);
   const [windowError, setWindowError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const action = getHomeAction(launcher.state, launcher.initializing, launcher.pending);
+  const PrimaryIcon = actionIcons[action.kind];
   const canAct = launcher.runningInTauri
     && (launcher.connected || action.command === 'initialize_launcher')
     && action.command !== null
@@ -47,7 +56,7 @@ export default function App() {
   const phase = launcherPhase(launcher.state.status);
   const showStatus = launcher.runningInTauri
     && (phase === 'busy' || phase === 'initializing' || phase === 'error'
-      || phase === 'paused' || action.kind === 'checking');
+      || phase === 'paused' || phase === 'running' || action.kind === 'checking');
   const status = statusLabels[action.kind] ?? t.status.unavailable;
   const wallpaper = launcher.verifiedBackground ?? bg;
 
@@ -98,7 +107,7 @@ export default function App() {
       {showStatus && (
         <div className="operation-status">
           <span className="operation-dot" aria-hidden="true" />
-          <span role="status" aria-live="polite">{status}{isInstallationAction && launcher.state.progress && ' · ' + metrics.stage}</span>
+          <span className="operation-status__text" role="status" aria-live="polite" key={action.kind}>{status}{isInstallationAction && launcher.state.progress && ' · ' + metrics.stage}</span>
           {isInstallationAction && metrics.files && <span className="operation-metrics" aria-live="off">· {t.download.files}: {metrics.files}</span>}
           {action.kind === 'pause' && metrics.speed && (
             <span className="operation-metrics" aria-live="off">
@@ -109,14 +118,14 @@ export default function App() {
       )}
 
       <div className="launcher-actions">
-        <button type="button" className="resource-button"
-          title={t.controls.resources} aria-label={t.controls.resources} aria-haspopup="dialog" aria-expanded={panel === 'resources'}
-          disabled={!launcher.connected || launcher.initializing} onClick={() => setPanel('resources')}>
-          <Menu size={27} strokeWidth={2.4} aria-hidden="true" />
+        <button type="button" className="diagnostics-button"
+          title={t.controls.diagnostics} aria-label={t.controls.diagnostics} aria-haspopup="dialog" aria-expanded={panel === 'diagnostics'}
+          disabled={!launcher.connected || launcher.initializing} onClick={() => setPanel('diagnostics')}>
+          <SquareTerminal size={25} strokeWidth={2.2} aria-hidden="true" />
         </button>
 
-        <button type="button" className={`primary-button ${isInstallationAction ? 'primary-button--progress' : ''}`}
-          aria-busy={isInstallationAction && action.command === null}
+        <button type="button" className={`primary-button primary-button--${action.kind} ${isInstallationAction ? 'primary-button--progress' : ''}`}
+          aria-busy={action.kind === 'pausing' || action.kind === 'stopping' || action.kind === 'launching' || (isInstallationAction && action.command === null)}
           aria-label={t.primary[action.kind]
             + (isInstallationAction && launcher.state.progress ? ', ' + t.download.currentStage + ': ' + metrics.stage : '')
             + (isInstallationAction && metrics.percent !== null ? ', ' + t.download.percent + ': ' + Math.round(metrics.percent) + '%'
@@ -128,8 +137,9 @@ export default function App() {
             void launcher.runAction(action.command);
           } }}>
           <span className="button-circles" aria-hidden="true" />
-          <span className="primary-label">
-            {t.primary[action.kind]}
+          <span className="primary-label" key={action.kind}>
+            <PrimaryIcon className={`primary-icon${['pausing', 'launching', 'stopping', 'checking', 'installing'].includes(action.kind) ? ' primary-icon--busy' : ''}`} size={19} strokeWidth={2.5} aria-hidden="true" />
+            <span>{t.primary[action.kind]}</span>
             {isInstallationAction && metrics.percent !== null && (
               <span className="primary-percent">
                 {Math.round(metrics.percent)}%
@@ -148,7 +158,7 @@ export default function App() {
 
       {panel === 'settings' && <SettingsPanel settings={launcher.state.settings} launcher={launcher}
         canEdit={launcher.connected && !launcher.initializing && launcher.pending === null && canEditSettings(launcher.state.status)} onClose={() => setPanel(null)} />}
-      {panel === 'resources' && <ResourcesPanel launcher={launcher} onClose={() => setPanel(null)} />}
+      {panel === 'diagnostics' && <DiagnosticsPanel launcher={launcher} onClose={() => setPanel(null)} />}
 
       {message && (
         <div className="launcher-notification" role="alert">

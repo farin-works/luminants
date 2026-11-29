@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod download;
 mod engine;
+mod launch_prefix;
 mod manifest;
 use base64::Engine;
 use manifest::{Manifest, Res};
@@ -8,6 +9,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -35,6 +37,8 @@ struct Settings {
     jvm_args: Vec<String>,
     #[serde(default)]
     game_args: Vec<String>,
+    #[serde(default)]
+    launch_prefix: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +97,7 @@ struct Core {
     trust_path: PathBuf,
     cancel: AtomicBool,
     busy: AtomicBool,
+    game_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     checkpoint_io: Mutex<Option<Instant>>,
     transfer_meter: Mutex<TransferMeter>,
 }
@@ -464,6 +469,7 @@ fn validate_settings(s: &Settings) -> Res<()> {
         return Err("Unsupported Java option. Use only the documented performance flags".into());
     }
     validate_game_args(&s.game_args)?;
+    launch_prefix::parse(&s.launch_prefix)?;
     Ok(())
 }
 // Steam-like launch options are passed as separate process arguments, never
@@ -603,6 +609,9 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
                 file.write_all(safe.as_bytes())
                     .await
                     .map_err(|e| e.to_string())?;
+                // Make completed lines visible to the diagnostics reader
+                // immediately, without an expensive fsync per line.
+                file.flush().await.map_err(|e| e.to_string())?;
                 line.clear();
                 oversized = false;
             } else if !oversized {
@@ -628,6 +637,7 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
         file.write_all(safe.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
+        file.flush().await.map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -639,26 +649,78 @@ fn prepare_game_log(game: &Path) -> Res<std::fs::File> {
         Ok(metadata) if !metadata.file_type().is_file() || unsafe_filesystem_link(&metadata) => {
             return Err("Unsafe game log file".into())
         }
-        Ok(metadata) if metadata.len() > 10_000_000 => {
-            let older = download::safe_join(game, "logs/luminants-launcher.previous.log")?;
-            if older.exists() {
-                let metadata = older.symlink_metadata().map_err(|e| e.to_string())?;
-                if !metadata.file_type().is_file() || unsafe_filesystem_link(&metadata) {
-                    return Err("Unsafe old game log".into());
-                }
-                std::fs::remove_file(&older).map_err(|e| e.to_string())?;
-            }
-            std::fs::rename(&path, older).map_err(|e| e.to_string())?;
-        }
         Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    // Diagnostics always contains only the newest game session.
+    // Never append the next session to an old log or rotate it into the UI.
+    let older = download::safe_join(game, "logs/luminants-launcher.previous.log")?;
+    match older.symlink_metadata() {
+        Ok(metadata) if !metadata.file_type().is_file() || unsafe_filesystem_link(&metadata) => {
+            return Err("Unsafe old game log".into());
+        }
+        Ok(_) => std::fs::remove_file(older).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
     std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(true)
         .open(path)
         .map_err(|e| e.to_string())
+}
+
+const RECENT_GAME_LOG_LIMIT: u64 = 512 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentGameLog {
+    text: String,
+    truncated: bool,
+}
+
+fn read_recent_game_log(game: &Path) -> Res<RecentGameLog> {
+    let path = download::safe_join(game, "logs/luminants-launcher.log")?;
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) if metadata.file_type().is_file() && !unsafe_filesystem_link(&metadata) => {
+            metadata
+        }
+        Ok(_) => return Err("Unsafe game log file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RecentGameLog {
+                text: String::new(),
+                truncated: false,
+            });
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let start = metadata.len().saturating_sub(RECENT_GAME_LOG_LIMIT);
+    file.seek(SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(RECENT_GAME_LOG_LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if start > 0 {
+        if let Some(index) = bytes.iter().position(|byte| *byte == b'\n') {
+            bytes.drain(..=index);
+        }
+    }
+    Ok(RecentGameLog {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        truncated: start > 0,
+    })
+}
+
+#[tauri::command]
+async fn get_recent_game_log(c: State<'_, Shared>) -> Res<RecentGameLog> {
+    let game = root(&snapshot(&c).settings);
+    tokio::task::spawn_blocking(move || read_recent_game_log(&game))
+        .await
+        .map_err(|e| e.to_string())?
 }
 fn stored_revision_floor(path: &Path) -> Res<Option<manifest::RevisionFloor>> {
     match std::fs::symlink_metadata(path) {
@@ -1318,6 +1380,40 @@ fn cancel_download(app: AppHandle, c: State<'_, Shared>) -> LauncherState {
     }
     state
 }
+async fn wait_for_game_exit(
+    child: &mut tokio::process::Child,
+    stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
+) -> (std::io::Result<std::process::ExitStatus>, bool) {
+    tokio::select! {
+        result = child.wait() => (result, false),
+        requested = stop_rx => {
+            if requested.is_ok() {
+                // SIGTERM lets Java execute shutdown hooks and save worlds.
+                // Escalate only after the process has had time to exit.
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    unsafe { libc::kill(-(pid as i32), libc::SIGTERM); }
+                }
+                #[cfg(not(unix))]
+                let _ = child.start_kill();
+                match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+                    Ok(result) => (result, true),
+                    Err(_) => {
+                        #[cfg(unix)]
+                        if let Some(pid) = child.id() {
+                            unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
+                        }
+                        let _ = child.start_kill();
+                        (child.wait().await, true)
+                    }
+                }
+            } else {
+                (child.wait().await, false)
+            }
+        }
+    }
+}
+
 async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let (m, s) = {
         let i = lock(c);
@@ -1392,7 +1488,13 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     ]);
     let log = prepare_game_log(&r)?;
     let log = Arc::new(tokio::sync::Mutex::new(tokio::fs::File::from_std(log)));
-    let mut command = tokio::process::Command::new(java);
+    let prefix = launch_prefix::parse(&s.launch_prefix)?;
+    let executable = prefix
+        .wrapper
+        .first()
+        .cloned()
+        .unwrap_or_else(|| java.clone());
+    let mut command = launch_prefix::command(&java, &prefix);
     let mut jvm_args = vec![format!("-Xmx{}M", s.memory_mb)];
     jvm_args.extend(s.jvm_args.iter().cloned());
     jvm_args.extend(engine::substitute(&plan.jvm, &vars)?);
@@ -1422,11 +1524,19 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     if s.fullscreen {
         command.arg("--fullscreen");
     }
+    command.args(&prefix.game_args);
     command
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // A wrapper such as prime-run may have child processes. Put the entire
+    // launch into its own Unix process group so Close can stop the game too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
     // User environment cannot inject a Java agent, options, or a foreign
     // classpath into the managed instance.
     for variable in [
@@ -1442,18 +1552,23 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         use std::os::windows::process::CommandExt;
         command.as_std_mut().creation_flags(0x08000000);
     }
-    let mut child = command.spawn().map_err(|_| "Could not start Java")?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Could not start {executable}: {e}"))?;
     let stdout = child.stdout.take().ok_or("Could not capture game output")?;
     let stderr = child.stderr.take().ok_or("Could not capture game errors")?;
     let out = tokio::spawn(capture_game_stream(stdout, log.clone(), "stdout: "));
     let err = tokio::spawn(capture_game_stream(stderr, log.clone(), "stderr: "));
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
+    *c.game_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
     update(app, c, "RUNNING", None);
     if s.close_on_launch {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.hide();
         }
     }
-    let status = child.wait().await;
+    let (status, stopped) = wait_for_game_exit(&mut child, &mut stop_rx).await;
+    *c.game_stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let logs = out.await;
     let errors = err.await;
     let sync = log.lock().await.sync_all().await;
@@ -1468,7 +1583,7 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     logs.map_err(|_| "Minecraft stdout reader failed")??;
     errors.map_err(|_| "Minecraft stderr reader failed")??;
     sync.map_err(|e| e.to_string())?;
-    if !status.success() {
+    if !stopped && !status.success() {
         return Err(format!("Minecraft exited with status {status}"));
     }
     Ok(())
@@ -1493,6 +1608,20 @@ fn launch_minecraft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> 
         c.busy.store(false, Ordering::SeqCst);
     });
     Ok(state)
+}
+#[tauri::command]
+fn stop_minecraft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
+    let mut signal = c.game_stop.lock().unwrap_or_else(|e| e.into_inner());
+    if lock(&c).state.status != "RUNNING" {
+        return Err("Minecraft is not running".into());
+    }
+    let sender = signal.take().ok_or("Minecraft is already stopping")?;
+    // Keep the state transition serialized with the stop channel. The
+    // background monitor must not publish READY before this update.
+    update(&app, &c, "STOPPING", None);
+    drop(signal);
+    let _ = sender.send(());
+    Ok(snapshot(&c))
 }
 fn copy_user_pack(source: &Path, game: &Path, managed: &[String]) -> Res<()> {
     if source.extension().and_then(|x| x.to_str()) != Some("zip")
@@ -1769,6 +1898,7 @@ fn main() {
                 fullscreen: false,
                 jvm_args: Vec::new(),
                 game_args: Vec::new(),
+                launch_prefix: String::new(),
             };
             let settings = read_json::<Settings>(&config)
                 .filter(|s| validate_settings(s).is_ok())
@@ -1796,6 +1926,7 @@ fn main() {
                 trust_path,
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
+                game_stop: Mutex::new(None),
                 checkpoint_io: Mutex::new(None),
                 transfer_meter: Mutex::new(TransferMeter::default()),
             }));
@@ -1810,6 +1941,7 @@ fn main() {
             pause_download,
             cancel_download,
             launch_minecraft,
+            stop_minecraft,
             get_settings,
             save_settings,
             choose_installation_dir,
@@ -1817,7 +1949,8 @@ fn main() {
             clear_download_cache,
             get_installation_usage,
             open_installation_directory,
-            open_game_logs_directory
+            open_game_logs_directory,
+            get_recent_game_log
         ])
         .run(tauri::generate_context!())
         .expect("Launcher failed");
@@ -1825,6 +1958,66 @@ fn main() {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn game_log_is_cleared_on_every_launch_and_legacy_log_removed() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path();
+        let mut first = prepare_game_log(game).unwrap();
+        first.write_all(b"stdout: first session\n").unwrap();
+        first.sync_all().unwrap();
+        drop(first);
+        assert_eq!(
+            read_recent_game_log(game).unwrap().text,
+            "stdout: first session\n"
+        );
+        let old = game.join("logs/luminants-launcher.previous.log");
+        std::fs::write(&old, b"old game data").unwrap();
+        let second = prepare_game_log(game).unwrap();
+        assert!(!old.exists());
+        assert!(read_recent_game_log(game).unwrap().text.is_empty());
+        drop(second);
+        assert!(read_recent_game_log(game).unwrap().text.is_empty());
+    }
+
+    #[test]
+    fn game_log_returns_only_recent_complete_lines() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(read_recent_game_log(temp.path()).unwrap().text.is_empty());
+        let path = temp.path().join("logs/luminants-launcher.log");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines = format!(
+            "{}\nstdout: latest line\n",
+            "a".repeat(RECENT_GAME_LOG_LIMIT as usize)
+        );
+        std::fs::write(&path, lines).unwrap();
+        let recent = read_recent_game_log(temp.path()).unwrap();
+        assert!(recent.truncated);
+        assert_eq!(recent.text, "stdout: latest line\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_game_stops_a_process_without_minecraft() {
+        tauri::async_runtime::block_on(async {
+            use std::os::unix::process::CommandExt;
+            let mut command = tokio::process::Command::new("sleep");
+            command.arg("30").kill_on_drop(true);
+            command.as_std_mut().process_group(0);
+            let mut child = command.spawn().expect("sleep fixture must be available");
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            tx.send(()).unwrap();
+            let (status, stopped) = tokio::time::timeout(
+                Duration::from_secs(3),
+                wait_for_game_exit(&mut child, &mut rx),
+            )
+            .await
+            .expect("close must not leave the child running");
+            assert!(stopped);
+            assert!(status.is_ok());
+        });
+    }
 
     #[test]
     fn cached_launch_plan_cannot_override_official_classpath_or_arguments() {
@@ -1927,6 +2120,7 @@ mod settings_tests {
         assert_eq!(settings.memory_mb, 6144);
         assert!(settings.fullscreen);
         assert!(settings.game_args.is_empty());
+        assert!(settings.launch_prefix.is_empty());
         assert!(validate_settings(&settings).is_ok());
     }
     #[test]
@@ -2052,6 +2246,7 @@ mod settings_tests {
                 fullscreen: false,
                 jvm_args: vec![],
                 game_args: vec![],
+                launch_prefix: String::new(),
             },
             error: None,
             installed_mods: vec![],

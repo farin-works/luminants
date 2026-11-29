@@ -13,6 +13,7 @@ export type LauncherSettings = Record<string, unknown> & {
   height?: number;
   closeOnLaunch?: boolean;
   fullscreen?: boolean;
+  launchPrefix?: string;
   jvmArgs?: string[];
   gameArgs?: string[];
 };
@@ -26,12 +27,13 @@ export type GameSettings = {
   height: number;
   closeOnLaunch: boolean;
   fullscreen: boolean;
+  launchPrefix: string;
   jvmArgs: string[];
   gameArgs: string[];
 };
 
 export type SettingsDraft = Omit<GameSettings, 'memoryMb' | 'width' | 'height' | 'javaPath' | 'jvmArgs' | 'gameArgs'> & {
-  memoryMb: string; width: string; height: string; javaPath: string; jvmArgs: string; gameArgs: string;
+  memoryMb: string; width: string; height: string; javaPath: string; jvmArgs: string;
 };
 
 export function settingsDraft(settings: LauncherSettings | null): SettingsDraft | null {
@@ -40,13 +42,19 @@ export function settingsDraft(settings: LauncherSettings | null): SettingsDraft 
     || typeof settings.closeOnLaunch !== 'boolean'
     || (settings.javaPath != null && typeof settings.javaPath !== 'string')
     || (settings.fullscreen !== undefined && typeof settings.fullscreen !== 'boolean')
+    || (settings.launchPrefix !== undefined && typeof settings.launchPrefix !== 'string')
     || (settings.jvmArgs !== undefined && (!Array.isArray(settings.jvmArgs) || !settings.jvmArgs.every(arg => typeof arg === 'string')))
     || (settings.gameArgs !== undefined && (!Array.isArray(settings.gameArgs) || !settings.gameArgs.every(arg => typeof arg === 'string')))) return null;
+  // Old settings stored Minecraft arguments separately. Show them in the single
+  // launch-options field and clear the legacy array when saving the new format.
+  const previousGameArgs = settings.gameArgs?.length ? settings.gameArgs.join(' ') : '';
+  const launchPrefix = settings.launchPrefix ?? '';
   return {
     installationDir: settings.installationDir, javaPath: settings.javaPath ?? '',
     memoryMb: String(settings.memoryMb), width: String(settings.width), height: String(settings.height),
     closeOnLaunch: settings.closeOnLaunch, fullscreen: settings.fullscreen ?? false,
-    jvmArgs: settings.jvmArgs?.join('\n') ?? '', gameArgs: settings.gameArgs?.join(' ') ?? '',
+    launchPrefix: previousGameArgs ? `${launchPrefix.trim() || '%command%'} ${previousGameArgs}` : launchPrefix,
+    jvmArgs: settings.jvmArgs?.join('\n') ?? '',
   };
 }
 
@@ -54,7 +62,59 @@ function integerInRange(value: string, min: number, max: number) {
   return /^\d+$/.test(value.trim()) && Number(value) >= min && Number(value) <= max;
 }
 
-export function validateSettingsDraft(draft: SettingsDraft): { settings: GameSettings; error: null } | { settings: null; error: 'directory' | 'memory' | 'resolution' | 'jvm' | 'gameArgs' } {
+// Steam-style launch options are parsed without shell expansion.
+// Restrict arguments that could override the launcher's managed identity and paths.
+const protectedGameOptions = new Set([
+  '--username', '--uuid', '--accesstoken', '--clientid', '--xuid',
+  '--usertype', '--userproperties', '--profileproperties', '--version',
+  '--versiontype', '--gamedir', '--assetsdir', '--assetindex',
+  '--classpath', '--nativesdirectory', '--launchername', '--launcherversion',
+  '--width', '--height', '--fullscreen',
+]);
+
+export function validLaunchPrefix(input: string): boolean {
+  if (!input.trim()) return true;
+  if (new TextEncoder().encode(input).length > 2048 || /[\0\r\n]/.test(input)) return false;
+  const tokens: string[] = [];
+  let token = '';
+  let started = false;
+  let quote = '';
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (char === quote && quote) { quote = ''; continue; }
+    if (!quote && (char === '"' || char === "'")) { quote = char; started = true; continue; }
+    if (char === '\\' && quote !== "'") {
+      const next = input[i + 1];
+      if (next && (next === '\\' || next === '"' || next === "'" || /\s/.test(next))) {
+        token += next; started = true; i++; continue;
+      }
+    }
+    if (!quote && /\s/.test(char)) {
+      if (started) { tokens.push(token); token = ''; started = false; }
+      continue;
+    }
+    token += char;
+    started = true;
+  }
+  if (quote) return false;
+  if (started) tokens.push(token);
+  const markerIndex = tokens.indexOf('%command%');
+  if (tokens.length > 32 || markerIndex < 0 || tokens.lastIndexOf('%command%') !== markerIndex) return false;
+  let wrapper = false;
+  for (const arg of tokens.slice(0, markerIndex)) {
+    if (!arg) return false;
+    const eq = arg.indexOf('=');
+    if (!wrapper && eq >= 0) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg.slice(0, eq))) return false;
+      if (['JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'CLASSPATH'].includes(arg.slice(0, eq).toUpperCase())) return false;
+    } else {
+      wrapper = true;
+    }
+  }
+  return tokens.slice(markerIndex + 1).every(arg => arg.length > 0 && !protectedGameOptions.has(arg.split('=')[0].toLowerCase()));
+}
+
+export function validateSettingsDraft(draft: SettingsDraft): { settings: GameSettings; error: null } | { settings: null; error: 'directory' | 'memory' | 'resolution' | 'jvm' | 'launchPrefix' } {
   if (!draft.installationDir.trim()) return { settings: null, error: 'directory' };
   if (!integerInRange(draft.memoryMb, 1024, 65536)) return { settings: null, error: 'memory' };
   if (!integerInRange(draft.width, 320, 7680) || !integerInRange(draft.height, 240, 4320)) return { settings: null, error: 'resolution' };
@@ -68,20 +128,11 @@ export function validateSettingsDraft(draft: SettingsDraft): { settings: GameSet
     return !!gc && integerInRange(gc[2], gc[1] === 'MaxGCPauseMillis' ? 10 : 1, gc[1] === 'MaxGCPauseMillis' ? 500 : 64);
   };
   if (jvmArgs.length > 8 || !jvmArgs.every(validJvm)) return { settings: null, error: 'jvm' };
-  const gameArgs = draft.gameArgs.split(/\s+/).filter(Boolean);
-  if (gameArgs.length) {
-    const [option, value] = gameArgs;
-    const valid = gameArgs.length === 2 && (
-      (option === '--quickPlayMultiplayer' && /^[A-Za-z0-9._:-]{1,253}$/.test(value) && !value.startsWith('-') && !value.includes('..')) ||
-      (option === '--quickPlaySingleplayer' && /^[A-Za-z0-9_-]{1,64}$/.test(value)) ||
-      (option === '--quickPlayRealms' && /^[0-9]{1,20}$/.test(value))
-    );
-    if (!valid) return { settings: null, error: 'gameArgs' };
-  }
+  if (!validLaunchPrefix(draft.launchPrefix)) return { settings: null, error: 'launchPrefix' };
   return { error: null, settings: {
     installationDir: draft.installationDir, javaPath: draft.javaPath.trim() ? draft.javaPath : null,
     memoryMb, width: Number(draft.width), height: Number(draft.height),
-    fullscreen: draft.fullscreen, closeOnLaunch: draft.closeOnLaunch, jvmArgs, gameArgs,
+    fullscreen: draft.fullscreen, closeOnLaunch: draft.closeOnLaunch, launchPrefix: draft.launchPrefix.trim(), jvmArgs, gameArgs: [],
   } };
 }
 
@@ -128,7 +179,8 @@ type ActionName =
   | 'start_installation'
   | 'repair_installation'
   | 'pause_download'
-  | 'launch_minecraft';
+  | 'launch_minecraft'
+  | 'stop_minecraft';
 
 const object = (value: unknown): RecordLike | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordLike : null;
@@ -188,7 +240,7 @@ const statusPhaseMap: Record<string, LauncherPhase> = {
   cancelled: 'installRequired', canceled: 'installRequired',
   preparing: 'busy', resolving: 'busy', downloading: 'busy', installing: 'busy', migrating: 'busy',
   verifying: 'busy', extracting: 'busy', repairing: 'busy', updating: 'busy',
-  launching: 'busy', cancelling: 'busy', canceling: 'busy', pausing: 'busy',
+  launching: 'busy', stopping: 'busy', cancelling: 'busy', canceling: 'busy', pausing: 'busy',
   paused: 'paused',
   ready: 'ready', installed: 'ready', updated: 'ready',
   running: 'running', playing: 'running', launched: 'running',
@@ -318,24 +370,30 @@ export function useLauncher() {
     return () => { active = false; subscriptions.forEach(stop => stop()); };
   }, [applyState, refreshVerifiedBackground]);
 
-  // A paused installation can outlive the process. Recheck the backend's
-  // on-disk checkpoint while idle and on focus: if the player deletes the
-  // cached/game files, the button must return to INSTALL instead of offering
-  // an invalid resume. Rust performs the actual filesystem verification.
+  // Reconcile transient states with the native owner of the operation.
+  // A stale PAUSING IPC response can arrive after the worker published READY.
+  // In PAUSED, Rust additionally checks whether resumable files still exist.
   useEffect(() => {
-    if (!runningInTauri || !connected || launcherPhase(state.status) !== 'paused') return;
+    const key = stateKey(state.status);
+    const isPaused = launcherPhase(state.status) === 'paused';
+    const isTransitioning = key === 'pausing' || key === 'stopping';
+    if (!runningInTauri || !connected || (!isPaused && !isTransitioning)) return;
     let active = true;
+    let inFlight = false;
     const refresh = () => {
-      if (pendingRef.current) return;
+      if (pendingRef.current || inFlight) return;
+      inFlight = true;
       void invoke<unknown>('get_launcher_state')
         .then(payload => {
-          if (active && !pendingRef.current && launcherPhase(stateRef.current.status) === 'paused') {
+          const current = stateKey(stateRef.current.status);
+          if (active && !pendingRef.current && (current === 'paused' || current === 'pausing' || current === 'stopping')) {
             applyState(payload);
           }
         })
-        .catch(() => { /* Preserve the pause state during temporary IPC failures. */ });
+        .catch(() => { /* Temporary IPC failures must not reset the operation. */ })
+        .finally(() => { inFlight = false; });
     };
-    const timer = window.setInterval(refresh, 4000);
+    const timer = window.setInterval(refresh, isTransitioning ? 1200 : 4000);
     window.addEventListener('focus', refresh);
     return () => {
       active = false;
@@ -355,8 +413,10 @@ export function useLauncher() {
     }
     try {
       const response = await invoke<unknown>(action);
-      if (object(response)) applyState(response);
-      else applyState(await invoke<unknown>('get_launcher_state'));
+      // A pause/stop response can contain an earlier transitional snapshot.
+      const needsFreshState = action === 'pause_download' || action === 'stop_minecraft';
+      if (needsFreshState || !object(response)) applyState(await invoke<unknown>('get_launcher_state'));
+      else applyState(response);
       if (action === 'initialize_launcher') {
         setConnected(true);
         await refreshVerifiedBackground(() => true);
