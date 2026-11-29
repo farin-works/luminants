@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "revision": "mock-26.2-002-update",
-  "revisionNumber": 3,
+  "revision": "luminants-26.2-001",
+  "revisionNumber": 1,
   "channel": "stable",
   "minLauncherVersion": "0.1.0",
   "minecraft": {
     "version": "26.2",
     "loader": "fabric",
     "loaderVersion": "0.20.1",
-    "javaMajor": 25
+    "javaMajor": 21
   },
   "mods": [
     {
@@ -65,13 +65,10 @@
     "managed": [],
     "allowUserPacks": true
   },
-  "appearance": {
-    "background": {
-      "url": "http://127.0.0.1:8765/assets/bg.webp",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-    }
-  },
   "security": {
-    "unknownMods": "quarantine"
+    "unknownMods": "quarantine",
+    "assetHosts": [
+      "cdn.modrinth.com"
+    ]
   }
 }

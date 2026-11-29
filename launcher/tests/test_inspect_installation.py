@@ -42,7 +42,7 @@ class InspectorFixtureTests(unittest.TestCase):
     def test_synthetic_clean_installation(self):
         result = audit(self.game, self.manifest)
         self.assertTrue(result["passed"])
-        self.assertEqual(result["managedChecked"], 7)
+        self.assertEqual(result["managedChecked"], len(REQUIRED))
 
     def test_corrupted_mod_detected(self):
         (self.game / "mods" / "sodium.jar").write_bytes(b"tampered")

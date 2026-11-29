@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate local manifest cases from the exact real pins in mock/manifest.json.
+"""Regenerate local manifest cases from the exact real pins in src/assets/manifest.json.
 
 The fixtures change configuration or testing conditions only. They never invent
 Minecraft binaries, mod versions or artifact hashes.
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "mock" / "manifest.json"
+SOURCE = ROOT / "src" / "assets" / "manifest.json"
 FIXTURES = ROOT / "mock" / "fixtures"
 
 
@@ -28,11 +28,11 @@ def generate(source_path: Path, directory: Path) -> None:
     update["revisionNumber"] = source["revisionNumber"] + 1
     save(directory, "version-update.json", update)
 
-    missing = copy.deepcopy(source)
-    missing["revision"] = "mock-missing-mod-test"
-    missing["revisionNumber"] = source["revisionNumber"] + 2
-    missing["mods"] = missing["mods"][:-1]
-    save(directory, "missing-mod.json", missing)
+    reduced = copy.deepcopy(source)
+    reduced["revision"] = "fixture-reduced-mod-set"
+    reduced["revisionNumber"] = source["revisionNumber"] + 2
+    reduced["mods"] = reduced["mods"][:-1]
+    save(directory, "reduced-mod-set.json", reduced)
 
     modified = copy.deepcopy(source)
     modified["revision"] = "mock-mod-integrity-test"
@@ -45,16 +45,13 @@ def generate(source_path: Path, directory: Path) -> None:
 
     (directory / "invalid-manifest.json").write_bytes(b'{"schemaVersion":1,"mods": [broken json}\n')
 
-    # Policy-negative fixtures. Do not invent compatible 26.1 pins.
-    legacy = copy.deepcopy(source)
-    legacy["minecraft"]["version"] = "26.1"
-    save(directory, "unsupported-26.1.json", legacy)
-    conflict = copy.deepcopy(update)
-    conflict["revision"] += "-conflict"
-    save(directory, "conflicting-update.json", conflict)
+    # The current runtime provisions Java 25. A wrong Java target must fail.
+    unsupported = copy.deepcopy(source)
+    unsupported["minecraft"]["javaMajor"] = 21
+    save(directory, "unsupported-java.json", unsupported)
     corrupt = copy.deepcopy(update)
-    corrupt["appearance"]["background"]["sha256"] = "0" * 64
-    save(directory, "corrupted-background.json", corrupt)
+    corrupt["mods"][0]["url"] = "https://untrusted.example/malicious.jar"
+    save(directory, "unapproved-host.json", corrupt)
 
     # Synthetic stale local plan, deliberately incomplete and never executable.
     # Copy only into a disposable game's installation.json for startup checks.
