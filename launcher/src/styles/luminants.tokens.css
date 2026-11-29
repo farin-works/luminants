@@ -1,0 +1,114 @@
+/**
+ * Luminants Launcher design tokens v1.0
+ * Authority: DESIGN.md and original Luminants brand SVG/motion sources.
+ * Import before application/component styles.
+ * The palette is intentionally dark-only for the first launcher release.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Original brand colors — DO NOT ALTER without changing DESIGN.md. */
+  --lm-bg: #101014;
+  --lm-fg: #f3f5f8;
+  --lm-accent: #ff0058;
+  --lm-muted: #b8bec8;
+
+  /* Semantic surfaces */
+  --lm-surface: rgb(16 16 20 / 84%);
+  --lm-surface-soft: rgb(16 16 20 / 56%);
+  --lm-surface-solid: #19191e;
+  --lm-surface-hover: rgb(243 245 248 / 12%);
+  --lm-backdrop: rgb(8 8 12 / 60%);
+  --lm-stroke: rgb(243 245 248 / 18%);
+  --lm-stroke-strong: rgb(243 245 248 / 32%);
+  --lm-text-dim: rgb(243 245 248 / 72%);
+  --lm-text-soft: rgb(243 245 248 / 58%);
+  --lm-danger: #ff516e;
+  --lm-success: #79d7af;
+
+  /* Main action: light, not neon pink */
+  --lm-cta-bg: #f3f5f8;
+  --lm-cta-fg: #101014;
+  --lm-cta-hover: #ffffff;
+  --lm-cta-disabled: rgb(243 245 248 / 76%);
+
+  /* Type */
+  --lm-font-ui: Inter, ui-sans-serif, system-ui, "Segoe UI", Arial, sans-serif;
+  --lm-text-xs: 12px;
+  --lm-text-sm: 13px;
+  --lm-text-md: 14px;
+  --lm-text-lg: 16px;
+  --lm-title-sm: 18px;
+  --lm-title-md: 24px;
+  --lm-title-lg: 28px;
+  --lm-line-height: 1.5;
+
+  /* Spacing and shape */
+  --lm-space-1: 4px;
+  --lm-space-2: 8px;
+  --lm-space-3: 12px;
+  --lm-space-4: 16px;
+  --lm-space-5: 20px;
+  --lm-space-6: 24px;
+  --lm-space-8: 32px;
+  --lm-space-10: 40px;
+  --lm-space-12: 48px;
+  --lm-space-16: 64px;
+  --lm-radius-xs: 2px;
+  --lm-radius-sm: 4px;
+  --lm-radius-md: 6px;
+  --lm-outline-size: 2px;
+
+  /* Layout at the ~1200x750 reference size */
+  --lm-window-min-width: 960px;
+  --lm-window-min-height: 600px;
+  --lm-inset-x: 38px;
+  --lm-inset-top: 28px;
+  --lm-inset-bottom: 52px;
+  --lm-header-control-size: 40px;
+  --lm-cta-width: 260px;
+  --lm-cta-height: 58px;
+  --lm-action-menu-size: 56px;
+  --lm-social-dock-width: 54px;
+  --lm-settings-width: 480px;
+
+  /* Motion */
+  --lm-motion-press: 120ms;
+  --lm-motion-fast: 160ms;
+  --lm-motion-normal: 240ms;
+  --lm-motion-panel: 280ms;
+  --lm-motion-background: 440ms;
+  --lm-ease-standard: cubic-bezier(.22, 1, .36, 1);
+  --lm-ease-in-out: cubic-bezier(.65, 0, .35, 1);
+
+  /* Layering; reserve high level for full-screen reconnect */
+  --lm-z-art: 0;
+  --lm-z-shade: 1;
+  --lm-z-content: 2;
+  --lm-z-popover: 10;
+  --lm-z-dialog: 20;
+  --lm-z-toast: 30;
+  --lm-z-blocking: 50;
+}
+
+/* Small windows: preserve the CTA and hide/reflow optional items first. */
+@media (max-width: 1100px) {
+  :root {
+    --lm-inset-x: 28px;
+    --lm-inset-top: 20px;
+    --lm-inset-bottom: 32px;
+    --lm-cta-width: 234px;
+    --lm-cta-height: 54px;
+    --lm-settings-width: min(480px, calc(100vw - 48px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --lm-motion-press: 1ms;
+    --lm-motion-fast: 1ms;
+    --lm-motion-normal: 1ms;
+    --lm-motion-panel: 1ms;
+    --lm-motion-background: 1ms;
+  }
+}
