@@ -115,8 +115,10 @@ pub(crate) fn parse(input: &str) -> Result<LaunchPrefix, String> {
     if !game_args.iter().all(|arg| valid_game_option(arg)) {
         return Err("Launch options cannot override managed Minecraft arguments".into());
     }
-    let mut result = LaunchPrefix::default();
-    result.game_args = game_args;
+    let mut result = LaunchPrefix {
+        game_args,
+        ..LaunchPrefix::default()
+    };
     for token in parts {
         if token.is_empty() {
             return Err("Empty command or argument in launch prefix".into());

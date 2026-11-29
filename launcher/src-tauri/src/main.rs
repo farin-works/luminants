@@ -3,7 +3,6 @@ mod download;
 mod engine;
 mod launch_prefix;
 mod manifest;
-use base64::Engine;
 use manifest::{Manifest, Res};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -74,7 +73,6 @@ struct LauncherState {
 struct Inner {
     state: LauncherState,
     manifest: Option<Manifest>,
-    background: Option<String>,
     plan: Option<engine::Plan>,
     resume_plan: Option<engine::Plan>,
     checkpoint: Option<InstallCheckpoint>,
@@ -92,9 +90,7 @@ struct InstallCheckpoint {
 struct Core {
     inner: Mutex<Inner>,
     client: reqwest::Client,
-    url: url::Url,
     config: PathBuf,
-    trust_path: PathBuf,
     cancel: AtomicBool,
     busy: AtomicBool,
     game_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -722,75 +718,8 @@ async fn get_recent_game_log(c: State<'_, Shared>) -> Res<RecentGameLog> {
         .await
         .map_err(|e| e.to_string())?
 }
-fn stored_revision_floor(path: &Path) -> Res<Option<manifest::RevisionFloor>> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            Err("Manifest revision history must be a regular file".into())
-        }
-        Ok(_) => {
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            let history = serde_json::from_reader(file)
-                .map_err(|_| "Invalid manifest revision history; refusing rollback")?;
-            Ok(Some(history))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
-async fn load_manifest(c: &Core) -> Res<(Manifest, manifest::RevisionFloor)> {
-    let mut r = c
-        .client
-        .get(c.url.clone())
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?;
-    let sig = r
-        .headers()
-        .get("x-luminants-signature")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let key_id = r
-        .headers()
-        .get("x-luminants-key-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    // A localhost debug URL cannot be redirected to an unsigned external manifest.
-    if r.url() != &c.url {
-        return Err("Manifest redirects are forbidden".into());
-    }
-    let mut b = Vec::new();
-    while let Some(v) = r.chunk().await.map_err(|e| e.to_string())? {
-        if b.len() + v.len() > 2_000_000 {
-            return Err("Manifest too large".into());
-        }
-        b.extend_from_slice(&v)
-    }
-    let manifest = manifest::parse_with_key(&b, sig.as_deref(), key_id.as_deref(), &c.url)?;
-    let floor = manifest::RevisionFloor::from_manifest(&manifest, &b);
-    floor.check(stored_revision_floor(&c.trust_path)?.as_ref())?;
-    Ok((manifest, floor))
-}
 async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
-    let (m, floor) = load_manifest(c).await?;
-    let debug = cfg!(debug_assertions) && manifest::loopback(&c.url);
-    let b = download::get(&c.client, &m.appearance.background.url, debug, 20_000_000).await?;
-    use sha2::{Digest, Sha256};
-    if !hex::encode(Sha256::digest(&b)).eq_ignore_ascii_case(&m.appearance.background.sha256)
-        || b.len() < 12
-        || &b[..4] != b"RIFF"
-        || &b[8..12] != b"WEBP"
-    {
-        return Err("Background verification failed".into());
-    }
-    // Keep the monotonic floor once the signed manifest and its background
-    // are verified, even if the game itself has not yet been installed.
-    save_json(&c.trust_path, &floor)?;
-    let bg = format!(
-        "data:image/webp;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(b)
-    );
+    let m = manifest::bundled_manifest()?;
     let r = root(&snapshot(c).settings);
     // Never trust a local plan as the source of launch commands; resolve authoritative metadata again before launch.
     let saved: Option<engine::Plan> = read_json(&download::safe_join(&r, "installation.json")?);
@@ -832,7 +761,6 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
     }
     {
         let mut i = lock(c);
-        i.background = Some(bg);
         i.state.installed_mods = m
             .mods
             .iter()
@@ -870,8 +798,8 @@ async fn initialize(app: &AppHandle, c: &Core) -> Res<()> {
 }
 #[tauri::command]
 async fn initialize_launcher(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
-    // A manual refresh must contact the signed source even when a previous
-    // manifest is cached; this is also how version updates are discovered.
+    // The game build is packaged with this launcher; a new app release
+    // carries any changes to Minecraft, Fabric or mod artifact pins.
     if c.busy.swap(true, Ordering::SeqCst) {
         return Ok(snapshot(&c));
     }
@@ -884,7 +812,6 @@ async fn initialize_launcher(app: AppHandle, c: State<'_, Shared>) -> Res<Launch
         let mut i = lock(&c);
         i.manifest = None;
         i.plan = None;
-        i.background = None;
         for installed in &mut i.state.installed_mods {
             installed.installed = false;
         }
@@ -893,14 +820,12 @@ async fn initialize_launcher(app: AppHandle, c: State<'_, Shared>) -> Res<Launch
     }
     Ok(snapshot(&c))
 }
-fn equal_signed_manifests(a: &Manifest, b: &Manifest) -> Res<bool> {
-    Ok(serde_json::to_value(a).map_err(|e| e.to_string())?
-        == serde_json::to_value(b).map_err(|e| e.to_string())?)
-}
-async fn require_current_manifest(c: &Core, expected: &Manifest) -> Res<()> {
-    let (remote, _) = load_manifest(c).await?;
-    if !equal_signed_manifests(&remote, expected)? {
-        return Err("Signed build changed; recheck for updates before installation or Play".into());
+fn require_bundled_manifest(expected: &Manifest) -> Res<()> {
+    let bundled = manifest::bundled_manifest()?;
+    if serde_json::to_value(&bundled).map_err(|e| e.to_string())?
+        != serde_json::to_value(expected).map_err(|e| e.to_string())?
+    {
+        return Err("Bundled game configuration changed; restart the launcher".into());
     }
     Ok(())
 }
@@ -947,13 +872,6 @@ fn reconcile_paused_checkpoint(c: &Core) -> bool {
     }
     c.busy.store(false, Ordering::SeqCst);
     changed
-}
-#[tauri::command]
-fn get_verified_background(c: State<'_, Shared>) -> Res<String> {
-    lock(&c)
-        .background
-        .clone()
-        .ok_or("No verified background".into())
 }
 #[tauri::command]
 fn get_settings(c: State<'_, Shared>) -> Settings {
@@ -1111,7 +1029,7 @@ async fn installation(app: &AppHandle, c: &Core) -> Res<()> {
             i.state.settings.clone(),
         )
     };
-    download::cancellable(&c.cancel, require_current_manifest(c, &m)).await??;
+    require_bundled_manifest(&m)?;
     validate_settings(&s)?;
     let r = root(&s);
     std::fs::create_dir_all(&r).map_err(|e| e.to_string())?;
@@ -1147,7 +1065,7 @@ async fn installation(app: &AppHandle, c: &Core) -> Res<()> {
     .await?;
     plan.java = Some(java);
     let files = plan.artifacts.len();
-    let debug = cfg!(debug_assertions) && manifest::loopback(&c.url);
+    let debug = false;
     engine::install(
         &c.client,
         &r,
@@ -1422,9 +1340,9 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
             i.state.settings.clone(),
         )
     };
-    // Continue validating the signed game build before launching. This check
-    // protects the downloaded client; it is NOT a Minecraft ownership check.
-    require_current_manifest(c, &m).await?;
+    // Always verify the bundled game configuration and installed artifact
+    // hashes before launching. This is NOT a Minecraft ownership check.
+    require_bundled_manifest(&m)?;
     let r = root(&s);
     let plan = engine::resolve(&c.client, &m).await?;
     engine::verify(&r, &plan).await?;
@@ -1869,16 +1787,8 @@ fn open_game_logs_directory(app: AppHandle, c: State<'_, Shared>) -> Res<()> {
         .map_err(|e| e.to_string())
 }
 fn main() {
-    let raw = std::env::var("LUMINANTS_DATA").unwrap_or_else(|_| {
-        eprintln!("LUMINANTS_DATA must contain the manifest URL");
-        std::process::exit(2);
-    });
-    let url = manifest::validate_url(&raw, cfg!(debug_assertions)).unwrap_or_else(|error| {
-        eprintln!("Invalid LUMINANTS_DATA: {error}");
-        std::process::exit(2);
-    });
-    if !(cfg!(debug_assertions) && manifest::loopback(&url)) && !manifest::has_embedded_keys() {
-        eprintln!("Missing embedded manifest verification key");
+    if let Err(error) = manifest::bundled_manifest() {
+        eprintln!("{error}");
         std::process::exit(2);
     }
     tauri::Builder::default()
@@ -1886,7 +1796,6 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let config = app.path().app_config_dir()?.join("settings.json");
-            let trust_path = app.path().app_config_dir()?.join("manifest-trust.json");
             let game = app.path().app_data_dir()?.join("game");
             let defaults = Settings {
                 installation_dir: game.to_string_lossy().into_owned(),
@@ -1915,15 +1824,12 @@ fn main() {
                 inner: Mutex::new(Inner {
                     state,
                     manifest: None,
-                    background: None,
                     plan: None,
                     resume_plan: None,
                     checkpoint: None,
                 }),
                 client: download::client().map_err(std::io::Error::other)?,
-                url,
                 config,
-                trust_path,
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
                 game_stop: Mutex::new(None),
@@ -1935,7 +1841,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             initialize_launcher,
             get_launcher_state,
-            get_verified_background,
             start_installation,
             repair_installation,
             pause_download,
@@ -2159,7 +2064,6 @@ mod settings_tests {
             "channel": "stable", "minLauncherVersion": "0.1.0",
             "minecraft": {"version": "26.2", "loader": "fabric", "loaderVersion": "0.20.1", "javaMajor": 25},
             "mods": [], "resourcePacks": {"managed": [], "allowUserPacks": true},
-            "appearance": {"background": {"url": "https://example.invalid/bg", "sha256": "a".repeat(64)}},
             "security": {"unknownMods": "quarantine"}
         }))
         .unwrap();

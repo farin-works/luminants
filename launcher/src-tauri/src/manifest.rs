@@ -1,7 +1,5 @@
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use url::Url;
 
 pub type Res<T> = Result<T, String>;
@@ -10,14 +8,13 @@ pub type Res<T> = Result<T, String>;
 pub struct Manifest {
     pub schema_version: u32,
     pub revision: String,
-    /// Monotonically increasing signed release sequence for rollback protection.
+    /// Game build revision; upgraded only with a new launcher release.
     pub revision_number: u64,
     pub channel: String,
     pub min_launcher_version: String,
     pub minecraft: Minecraft,
     pub mods: Vec<Mod>,
     pub resource_packs: Packs,
-    pub appearance: Appearance,
     pub security: Security,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,20 +41,11 @@ pub struct Packs {
     pub allow_user_packs: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Appearance {
-    pub background: Background,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Background {
-    pub url: String,
-    pub sha256: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Security {
     pub unknown_mods: String,
+    #[serde(default)]
+    pub asset_hosts: Vec<String>,
 }
 pub fn loopback(url: &Url) -> bool {
     matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
@@ -85,32 +73,23 @@ pub fn safe_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
-fn approved_asset_origin(url: &Url, debug: bool, is_mod: bool) -> Res<()> {
-    if debug && loopback(url) {
-        return Ok(());
-    }
+fn safe_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+fn approved_asset_origin(url: &Url, hosts: &[String]) -> Res<()> {
     let hostname = url
         .host_str()
         .ok_or("Artifact download URL requires a hostname")?;
-    if is_mod && hostname == "cdn.modrinth.com" {
-        return Ok(());
-    }
-    let configured = option_env!("LUMINANTS_ASSET_HOSTS").unwrap_or("");
-    let allowed = configured.split(',').any(|candidate| {
-        let candidate = candidate.trim();
-        !candidate.is_empty()
-            && candidate
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-            && hostname == candidate
-    });
-    if !allowed {
+    if !hosts.iter().any(|allowed| allowed == hostname) {
         return Err("Artifact download host is not approved by this launcher build".into());
     }
     Ok(())
 }
 impl Manifest {
-    pub fn validate(&self, debug: bool) -> Res<()> {
+    pub fn validate(&self) -> Res<()> {
         if self.schema_version != 1
             || self.revision_number == 0
             || self.revision.is_empty()
@@ -120,9 +99,10 @@ impl Manifest {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             || self.channel != "stable"
-            || self.minecraft.version != "26.2"
+            || !safe_version(&self.minecraft.version)
             || self.minecraft.loader != "fabric"
-            || self.minecraft.loader_version != "0.20.1"
+            || !safe_version(&self.minecraft.loader_version)
+            // Runtime provisioning currently supports Java 25 only.
             || self.minecraft.java_major != 25
             || self.security.unknown_mods != "quarantine"
         {
@@ -132,22 +112,24 @@ impl Manifest {
         if min > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
             return Err("Launcher update required".into());
         }
-        let expected: BTreeSet<_> = [
-            "fabric-api",
-            "sodium",
-            "iris",
-            "entity-culling",
-            "ferritecore",
-            "lithium",
-            "immediatelyfast",
-        ]
-        .into_iter()
-        .collect();
-        let actual: BTreeSet<_> = self.mods.iter().map(|m| m.id.as_str()).collect();
-        if actual != expected || self.mods.len() != expected.len() {
-            return Err("Invalid approved mod list".into());
+        if self.mods.is_empty() || self.mods.len() > 64 || self.resource_packs.managed.len() > 64 {
+            return Err("Invalid bundled mod or resource pack count".into());
         }
-        for (list, is_mod) in [(&self.mods, true), (&self.resource_packs.managed, false)] {
+        if self.security.asset_hosts.is_empty()
+            || self.security.asset_hosts.iter().any(|host| {
+                host.is_empty()
+                    || host.len() > 253
+                    || host.starts_with('.')
+                    || host.ends_with('.')
+                    || !host.contains('.')
+                    || !host.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-'
+                    })
+            })
+        {
+            return Err("Invalid bundled artifact host list".into());
+        }
+        for list in [&self.mods, &self.resource_packs.managed] {
             let mut seen = BTreeSet::new();
             for m in list {
                 if !safe_id(&m.id)
@@ -159,183 +141,69 @@ impl Manifest {
                 {
                     return Err("Invalid artifact pin".into());
                 }
-                let url = validate_url(&m.url, debug)?;
-                approved_asset_origin(&url, debug, is_mod)?;
-            }
-        }
-        let background = validate_url(&self.appearance.background.url, debug)?;
-        approved_asset_origin(&background, debug, false)?;
-        if !hash_ok(&self.appearance.background.sha256, 64) {
-            return Err("Invalid background hash".into());
-        }
-        Ok(())
-    }
-}
-fn trusted_keys() -> Res<BTreeMap<String, VerifyingKey>> {
-    let mut keys = BTreeMap::new();
-    if let Some(encoded) = option_env!("LUMINANTS_MANIFEST_PUBLIC_KEYS") {
-        for pair in encoded.split(',') {
-            let (name, value) = pair.split_once('=').ok_or("Invalid trusted key list")?;
-            if !safe_id(name) || name.len() > 64 || keys.contains_key(name) {
-                return Err("Duplicate or invalid trusted key ID".into());
-            }
-            let bytes: [u8; 32] = hex::decode(value)
-                .map_err(|_| "Invalid embedded key")?
-                .try_into()
-                .map_err(|_| "Invalid embedded key length")?;
-            keys.insert(
-                name.to_owned(),
-                VerifyingKey::from_bytes(&bytes).map_err(|_| "Invalid embedded key")?,
-            );
-        }
-    }
-    if let Some(value) = option_env!("LUMINANTS_MANIFEST_PUBLIC_KEY") {
-        let bytes: [u8; 32] = hex::decode(value)
-            .map_err(|_| "Invalid legacy embedded key")?
-            .try_into()
-            .map_err(|_| "Invalid legacy embedded key length")?;
-        if keys
-            .insert(
-                "default".into(),
-                VerifyingKey::from_bytes(&bytes).map_err(|_| "Invalid legacy embedded key")?,
-            )
-            .is_some()
-        {
-            return Err("Conflicting trusted default key".into());
-        }
-    }
-    if keys.is_empty() {
-        return Err("No embedded manifest verification key".into());
-    }
-    Ok(keys)
-}
-pub fn has_embedded_keys() -> bool {
-    trusted_keys().is_ok()
-}
-fn verify_detached_signature(
-    keys: &BTreeMap<String, VerifyingKey>,
-    bytes: &[u8],
-    signature: Option<&str>,
-    key_id: Option<&str>,
-) -> Res<()> {
-    let name = key_id.unwrap_or("default");
-    let key = keys.get(name).ok_or("Untrusted manifest signing key ID")?;
-    let sig = hex::decode(signature.ok_or("Missing manifest signature")?)
-        .map_err(|_| "Invalid signature encoding")?;
-    let sig = Signature::from_slice(&sig).map_err(|_| "Invalid signature length")?;
-    key.verify(bytes, &sig)
-        .map_err(|_| "Manifest signature verification failed".into())
-}
-pub fn parse_with_key(
-    bytes: &[u8],
-    signature: Option<&str>,
-    key_id: Option<&str>,
-    url: &Url,
-) -> Res<Manifest> {
-    let debug = cfg!(debug_assertions) && loopback(url);
-    if !debug {
-        let keys = trusted_keys()?;
-        verify_detached_signature(&keys, bytes, signature, key_id)?;
-    }
-    let m: Manifest = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    m.validate(debug)?;
-    Ok(m)
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RevisionFloor {
-    pub schema_version: u32,
-    pub channel: String,
-    pub revision_number: u64,
-    pub sha256: String,
-}
-impl RevisionFloor {
-    pub fn from_manifest(manifest: &Manifest, verified_body: &[u8]) -> Self {
-        Self {
-            schema_version: 1,
-            channel: manifest.channel.clone(),
-            revision_number: manifest.revision_number,
-            sha256: hex::encode(Sha256::digest(verified_body)),
-        }
-    }
-    pub fn check(&self, previous: Option<&Self>) -> Res<()> {
-        if !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) || self.sha256.len() != 64 {
-            return Err("Invalid release fingerprint".into());
-        }
-        if let Some(old) = previous {
-            if old.schema_version != 1 || old.channel != self.channel || !hash_ok(&old.sha256, 64) {
-                return Err("Invalid local manifest revision history".into());
-            }
-            if self.revision_number < old.revision_number {
-                return Err("Manifest rollback rejected: lower signed revision number".into());
-            }
-            if self.revision_number == old.revision_number && self.sha256 != old.sha256 {
-                return Err("Conflicting signed manifest for an existing revision number".into());
+                let url = validate_url(&m.url, false)?;
+                approved_asset_origin(&url, &self.security.asset_hosts)?;
             }
         }
         Ok(())
     }
 }
+/// The authoritative game build ships inside the launcher binary. Updating
+/// src/assets/manifest.json requires building and distributing a new launcher.
+pub fn bundled_manifest() -> Res<Manifest> {
+    let manifest: Manifest = serde_json::from_str(include_str!("../../src/assets/manifest.json"))
+        .map_err(|e| format!("Invalid bundled game manifest: {e}"))?;
+    manifest.validate()?;
+    Ok(manifest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+
     #[test]
-    fn mock_manifest() {
-        let m: Manifest = serde_json::from_str(include_str!("../../mock/manifest.json")).unwrap();
-        m.validate(true).unwrap();
-        assert!(m.validate(false).is_err());
+    fn bundled_manifest_is_valid_and_pinned() {
+        let manifest = bundled_manifest().unwrap();
+        assert_eq!(manifest.minecraft.version, "26.2");
+        assert_eq!(manifest.minecraft.loader_version, "0.20.1");
+        assert_eq!(manifest.minecraft.java_major, 25);
+        assert_eq!(manifest.mods.len(), 7);
+        assert_eq!(manifest.security.asset_hosts, ["cdn.modrinth.com"]);
     }
+
     #[test]
-    fn unsafe_url() {
+    fn unsafe_url_and_untrusted_artifacts() {
         assert!(validate_url("http://example.org/a", true).is_err());
         assert!(validate_url("https://a:b@example.org", false).is_err());
         assert!(validate_url("http://127.0.0.1:8765/a", true).is_ok());
         let modrinth = Url::parse("https://cdn.modrinth.com/data/test.jar").unwrap();
-        assert!(approved_asset_origin(&modrinth, false, true).is_ok());
+        let hosts = vec!["cdn.modrinth.com".to_string()];
+        assert!(approved_asset_origin(&modrinth, &hosts).is_ok());
         let other = Url::parse("https://attacker.example/download.jar").unwrap();
-        assert!(approved_asset_origin(&other, false, true).is_err());
+        assert!(approved_asset_origin(&other, &hosts).is_err());
+        let mut manifest = bundled_manifest().unwrap();
+        manifest.mods[0].url = "https://attacker.example/evil.jar".into();
+        assert!(manifest.validate().is_err());
+        manifest = bundled_manifest().unwrap();
+        manifest.security.asset_hosts.push("*.example.org".into());
+        assert!(manifest.validate().is_err());
     }
+
     #[test]
-    fn revision_floor_rejects_downgrade_and_equivocation() {
-        let m: Manifest = serde_json::from_str(include_str!("../../mock/manifest.json")).unwrap();
-        let old = RevisionFloor::from_manifest(&m, b"signed-one");
-        let next = RevisionFloor {
-            revision_number: old.revision_number + 1,
-            ..old.clone()
-        };
-        assert!(next.check(Some(&old)).is_ok());
-        assert!(old.check(Some(&next)).is_err());
-        let fake = RevisionFloor {
-            sha256: hex::encode(Sha256::digest(b"signed-other")),
-            ..old.clone()
-        };
-        assert!(fake.check(Some(&old)).is_err());
-    }
-    #[test]
-    fn signature_rotation_uses_only_pinned_public_keys() {
-        let old = SigningKey::from_bytes(&[17u8; 32]);
-        let next = SigningKey::from_bytes(&[42u8; 32]);
-        let keys = BTreeMap::from([
-            ("old".to_string(), old.verifying_key()),
-            ("next".to_string(), next.verifying_key()),
-        ]);
-        let bytes = b"synthetic signed manifest fixture";
-        let old_signature = hex::encode(old.sign(bytes).to_bytes());
-        let new_signature = hex::encode(next.sign(bytes).to_bytes());
-        assert!(verify_detached_signature(&keys, bytes, Some(&old_signature), Some("old")).is_ok());
-        assert!(
-            verify_detached_signature(&keys, bytes, Some(&new_signature), Some("next")).is_ok()
-        );
-        assert!(
-            verify_detached_signature(&keys, bytes, Some(&old_signature), Some("next")).is_err()
-        );
-        assert!(
-            verify_detached_signature(&keys, bytes, Some(&new_signature), Some("other")).is_err()
-        );
-        assert!(
-            verify_detached_signature(&keys, b"modified", Some(&old_signature), Some("old"))
-                .is_err()
-        );
+    fn changed_bundle_revision_and_mods_are_revalidated() {
+        let manifest = bundled_manifest().unwrap();
+        let mut modified = manifest.clone();
+        modified.revision_number += 1;
+        modified.mods.pop();
+        assert!(modified.validate().is_ok());
+        let mut duplicate = manifest.clone();
+        duplicate.mods.push(duplicate.mods[0].clone());
+        assert!(duplicate.validate().is_err());
+        let mut invalid = manifest.clone();
+        invalid.minecraft.version = "../forbidden".into();
+        assert!(invalid.validate().is_err());
+        invalid = manifest.clone();
+        invalid.minecraft.java_major = 21;
+        assert!(invalid.validate().is_err());
     }
 }
