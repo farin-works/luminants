@@ -1,5 +1,5 @@
 import { useState, type MouseEvent } from 'react';
-import { Menu, Minus, Settings, X } from 'lucide-react';
+import { Menu, Minus, Settings, UserRound, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import bg from './assets/bg.webp';
 import logo from './assets/Luminants_logo.svg';
@@ -8,6 +8,7 @@ import { t } from './i18n';
 import { launcherPhase, useLauncher } from './launcher';
 import { progressView } from './progress-view';
 import { SocialLinks } from './social-links';
+import { AccountPanel } from './AccountPanel';
 
 const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], string>> = {
   checking: t.status.checking,
@@ -25,6 +26,7 @@ const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], str
 export default function App() {
   const launcher = useLauncher();
   const [windowError, setWindowError] = useState<string | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const action = getHomeAction(launcher.state, launcher.initializing, launcher.pending);
   const canAct = launcher.runningInTauri
@@ -75,6 +77,11 @@ export default function App() {
         </div>
 
         <nav className="window-actions" aria-label={t.controls.launcher}>
+          <button type="button" className="account-trigger" onClick={() => setProfileOpen(true)}
+            aria-haspopup="dialog" aria-expanded={profileOpen} aria-label={t.controls.account}>
+            <UserRound size={16} aria-hidden="true" />
+            <span>{launcher.state.account?.username ?? t.controls.account}</span>
+          </button>
           <button type="button" className="window-button placeholder-button" title={t.controls.settings}
             aria-label={t.controls.settings} disabled>
             <Settings size={18} strokeWidth={3} aria-hidden="true" />
@@ -121,7 +128,9 @@ export default function App() {
           disabled={!canAct}
           onClick={() => { if (canAct && action.command) {
             setDismissedError(null);
-            void launcher.runAction(action.command);
+            void launcher.runAction(action.command).then(() => {
+              if (action.command === 'login_microsoft') setProfileOpen(true);
+            });
           } }}>
           <span className="button-circles" aria-hidden="true" />
           <span className="primary-label">
@@ -141,6 +150,18 @@ export default function App() {
           )}
         </button>
       </div>
+
+      {profileOpen && (
+        <AccountPanel
+          account={launcher.state.account}
+          notice={launcher.notice ?? launcher.state.accountWarning}
+          busy={launcher.pending !== null}
+          canAuthenticate={launcher.runningInTauri && launcher.connected && phase !== 'busy'}
+          onClose={() => setProfileOpen(false)}
+          onLogin={() => { setDismissedError(null); void launcher.runAction('login_microsoft'); }}
+          onLogout={() => { void launcher.runAction('logout_microsoft'); }}
+        />
+      )}
 
       {message && (
         <div className="launcher-notification" role="alert">
