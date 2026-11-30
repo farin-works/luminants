@@ -1,0 +1,1742 @@
+openapi: 3.1.0
+info:
+  title: Luminants Backend
+  version: 1.0.0
+  description: MVP HTTP API. WebSocket messages are documented in docs/fabric-contract.md.
+    Internal endpoints require trusted server credentials except registration. JSON
+    body maximum 16 KiB; unknown fields rejected.
+servers:
+- url: http://127.0.0.1:8080
+  description: Local development; use TLS in deployment
+paths:
+  /health/live:
+    get:
+      summary: Liveness
+      operationId: liveness
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - ok
+                required:
+                - status
+  /health/ready:
+    get:
+      summary: Readiness
+      operationId: readiness
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - ready
+                required:
+                - status
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      operationId: prometheus_metrics
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            text/plain:
+              schema: &id003
+                type: string
+      description: Process-local Prometheus counters luminants_http_requests_total
+        and luminants_http_errors_total (HTTP responses with status >=400); no per-status
+        labels or WebSocket message error count.
+  /v1/modes:
+    get:
+      summary: List modes
+      operationId: list_modes
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Mode'
+                required:
+                - items
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/seasons/current:
+    get:
+      summary: Current season
+      operationId: current_season
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Season'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/me:
+    get:
+      summary: Current player
+      operationId: current_player
+      security:
+      - playerSession: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Player'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/me/preferences:
+    patch:
+      summary: Update preferences
+      operationId: update_preferences
+      security:
+      - playerSession: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Player'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                countryCode:
+                  type: string
+                  pattern: ^[A-Z]{2}$
+              required:
+              - countryCode
+              additionalProperties: false
+  /v1/players/{id}:
+    get:
+      summary: Get player
+      operationId: get_player
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Player'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: &id001
+          type: string
+          format: uuid
+  /v1/players/{id}/ratings:
+    get:
+      summary: Get ratings
+      operationId: get_ratings
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  seasonId: *id001
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Rating'
+                required:
+                - seasonId
+                - items
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+  /v1/players/{id}/matches:
+    get:
+      summary: Match history
+      operationId: match_history
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/HistoryEntry'
+                  limit: &id002
+                    type: integer
+                  offset: *id002
+                required:
+                - items
+                - limit
+                - offset
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Limit is capped by MATCH_HISTORY_LIMIT (default 30, configurable
+        up to 100).
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      - name: mode
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      - &id004
+        name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 30
+      - &id005
+        name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          default: 0
+  /v1/leaderboards/{mode}:
+    get:
+      summary: Leaderboard
+      operationId: leaderboard
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  modeId: *id003
+                  seasonId: *id001
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LeaderboardEntry'
+                  limit: *id002
+                  offset: *id002
+                required:
+                - modeId
+                - seasonId
+                - items
+                - limit
+                - offset
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema: *id003
+      - *id004
+      - *id005
+  /v1/matches/{id}:
+    get:
+      summary: Get match
+      operationId: get_match
+      security:
+      - playerSession: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Match'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Participant only.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+  /v1/matches/{id}/connect-permit:
+    post:
+      summary: Issue connection permit
+      operationId: issue_connection_permit
+      security:
+      - playerSession: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Permit'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Accepted participant in WAITING_FOR_PLAYERS; latest issuance replaces
+        earlier permit. Treat token as secret.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+  /v1/realtime:
+    get:
+      summary: Upgrade WebSocket
+      operationId: upgrade_websocket
+      security: []
+      responses:
+        '101':
+          description: Switching Protocols
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Dependency unavailable or connection limit (plain text or JSON
+            error)
+      description: 'Authentication occurs inside WebSocket messages; see docs/fabric-contract.md.
+        Limits: 16 KiB per message, 180 incoming messages per connection per minute
+        (RATE_LIMITED then close), five challenge requests per connection and per
+        case-insensitive username per 60-second Redis window.'
+  /v1/sessions/refresh:
+    post:
+      summary: Rotate session
+      operationId: rotate_session
+      security:
+      - playerSession: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/sessions/revoke:
+    post:
+      summary: Revoke session
+      operationId: revoke_session
+      security:
+      - playerSession: []
+      responses:
+        '204':
+          description: Success
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/v1/servers/register:
+    post:
+      summary: Register game server
+      operationId: register_game_server
+      security:
+      - bootstrapKey: []
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serverId: *id001
+                  credential: *id003
+                required:
+                - serverId
+                - credential
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                region:
+                  type: string
+                  minLength: 1
+                  maxLength: 48
+                address:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                supportedModes:
+                  type: array
+                  items: *id003
+                  minItems: 1
+                  maxItems: 32
+                capacity:
+                  type: integer
+                  minimum: 1
+                  maximum: 128
+              required:
+              - region
+              - address
+              - supportedModes
+              - capacity
+              additionalProperties: false
+  /internal/v1/servers/heartbeat:
+    post:
+      summary: Server heartbeat
+      operationId: server_heartbeat
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serverId: *id001
+                  status:
+                    type: string
+                    enum:
+                    - ONLINE
+                required:
+                - serverId
+                - status
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/v1/servers/arenas:
+    post:
+      summary: Register arena
+      operationId: register_arena
+      security:
+      - gameServer: []
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  arenaId: *id001
+                  serverId: *id001
+                  modeId: *id003
+                required:
+                - arenaId
+                - serverId
+                - modeId
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                modeId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                name:
+                  type: string
+                  maxLength: 64
+              required:
+              - modeId
+              additionalProperties: false
+  /internal/v1/matches/{id}/player-connected:
+    post:
+      summary: Player connected
+      operationId: player_connected
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: &id006
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - recorded
+                required:
+                - status
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playerId: *id001
+                eventId: *id001
+              required:
+              - playerId
+              - eventId
+              additionalProperties: false
+  /internal/v1/matches/{id}/start:
+    post:
+      summary: Start match
+      operationId: start_match
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - PLAYING
+                required:
+                - status
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+  /internal/v1/matches/{id}/events:
+    post:
+      summary: Record match event
+      operationId: record_match_event
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: *id006
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Top-level playerId is currently ignored for generic events.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playerId:
+                  anyOf:
+                  - *id001
+                  - type: 'null'
+                eventId: *id001
+                type:
+                  type: string
+                  enum:
+                  - match.round_finished
+                  - match.player_disconnected
+                data:
+                  type: object
+              required:
+              - eventId
+              - type
+              additionalProperties: false
+  /internal/v1/matches/{id}/finish:
+    post:
+      summary: Finish match
+      operationId: finish_match
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matchId: *id001
+                  status:
+                    type: string
+                    enum:
+                    - FINISHED
+                required:
+                - matchId
+                - status
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                winnerId: *id001
+                reason:
+                  type: string
+                  enum:
+                  - NORMAL
+                  - PLAYER_DISCONNECTED
+                  - PLAYER_KICKED
+                  - PLAYER_FORFEITED
+                eventId: *id001
+              required:
+              - winnerId
+              - reason
+              - eventId
+              additionalProperties: false
+  /internal/v1/matches/{id}/disconnect:
+    post:
+      summary: Technical defeat
+      operationId: technical_defeat
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matchId: *id001
+                  status:
+                    type: string
+                    enum:
+                    - FINISHED
+                  winnerId: *id001
+                required:
+                - matchId
+                - status
+                - winnerId
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playerId: *id001
+                reason:
+                  type: string
+                  enum:
+                  - PLAYER_DISCONNECTED
+                  - PLAYER_KICKED
+                  - PLAYER_FORFEITED
+                eventId: *id001
+              required:
+              - playerId
+              - reason
+              - eventId
+              additionalProperties: false
+  /internal/v1/matches/{id}/verify-permit:
+    post:
+      summary: Consume connection permit
+      operationId: consume_connection_permit
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playerId: *id001
+                  elyUuid: *id001
+                  verified: &id007
+                    type: boolean
+                required:
+                - playerId
+                - elyUuid
+                - verified
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playerId: *id001
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+              required:
+              - playerId
+              - token
+              additionalProperties: false
+  /internal/v1/matches/{id}/server-failure:
+    post:
+      summary: Report server failure
+      operationId: report_server_failure
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matchId: *id001
+                  status:
+                    type: string
+                    enum:
+                    - TECHNICAL_FAILURE
+                required:
+                - matchId
+                - status
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: State conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+  /internal/v1/servers/assignments:
+    get:
+      summary: List active server assignments
+      operationId: list_server_assignments
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Assignments owned by the authenticated server
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Assignment'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/leaderboards/{mode}/players/{playerId}/position:
+    get:
+      summary: Get leaderboard position
+      operationId: get_leaderboard_position
+      security: []
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: playerId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Calibrated eligible player position
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - modeId
+                - seasonId
+                - playerId
+                - position
+                properties:
+                  modeId:
+                    type: string
+                  seasonId:
+                    type: string
+                    format: uuid
+                  playerId:
+                    type: string
+                    format: uuid
+                  position:
+                    type: integer
+                    minimum: 1
+        '400':
+          description: Invalid player UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No ranked position
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    playerSession:
+      type: http
+      scheme: bearer
+      description: Opaque player session
+    bootstrapKey:
+      type: http
+      scheme: bearer
+      description: SERVER_API_KEY (32+ bytes)
+    gameServer:
+      type: http
+      scheme: bearer
+      description: Credential returned by server registration
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: *id003
+            message: *id003
+          required:
+          - code
+          - message
+      required:
+      - error
+    Player:
+      type: object
+      properties:
+        playerId: *id001
+        nickname: *id003
+        countryCode:
+          anyOf:
+          - *id003
+          - type: 'null'
+        accountStatus:
+          type: string
+          enum:
+          - ACTIVE
+          - SUSPENDED
+          - BANNED
+        createdAt: &id008
+          type: string
+          format: date-time
+      required:
+      - playerId
+      - nickname
+      - countryCode
+      - accountStatus
+      - createdAt
+    Mode:
+      type: object
+      properties:
+        id: *id003
+        name: *id003
+        bestOf: *id002
+        enabled: *id007
+      required:
+      - id
+      - name
+      - bestOf
+      - enabled
+    Season:
+      type: object
+      properties:
+        seasonId: *id001
+        name: *id003
+        startsAt: *id008
+        endsAt:
+          anyOf:
+          - *id008
+          - type: 'null'
+      required:
+      - seasonId
+      - name
+      - startsAt
+      - endsAt
+    Tier:
+      type: object
+      properties:
+        name:
+          type: string
+          enum:
+          - CALIBRATION
+          - CADET
+          - DEBUTANT
+          - ASPIRANT
+          - CONTENDER
+          - DUELIST
+          - COMBATANT
+          - RESONANT
+          - RADIANT
+          - LUMINANT
+        level: *id002
+        cadet:
+          type: integer
+          minimum: 1
+          maximum: 5
+        calibrating: *id007
+        luminant: *id007
+      required:
+      - name
+      - level
+      - calibrating
+      - luminant
+    Rating:
+      type: object
+      properties:
+        playerId: *id001
+        modeId: *id003
+        seasonId: *id001
+        elo: *id002
+        matchesPlayed: *id002
+        wins: *id002
+        losses: *id002
+        tier: &id009
+          $ref: '#/components/schemas/Tier'
+      required:
+      - playerId
+      - modeId
+      - seasonId
+      - elo
+      - matchesPlayed
+      - wins
+      - losses
+      - tier
+    LeaderboardEntry:
+      type: object
+      properties:
+        rank: *id002
+        playerId: *id001
+        nickname: *id003
+        elo: *id002
+        matchesPlayed: *id002
+        wins: *id002
+        losses: *id002
+        tier: *id009
+      required:
+      - rank
+      - playerId
+      - nickname
+      - elo
+      - matchesPlayed
+      - wins
+      - losses
+      - tier
+    HistoryEntry:
+      type: object
+      properties:
+        matchId: *id001
+        mode: *id003
+        seasonId: *id001
+        result:
+          anyOf:
+          - *id003
+          - type: 'null'
+        winnerId:
+          anyOf:
+          - *id001
+          - type: 'null'
+        opponent:
+          type: object
+          properties:
+            playerId: *id001
+            nickname: *id003
+          required:
+          - playerId
+          - nickname
+        eloBefore:
+          anyOf:
+          - *id002
+          - type: 'null'
+        eloAfter:
+          anyOf:
+          - *id002
+          - type: 'null'
+        eloDelta: *id002
+        durationSeconds:
+          anyOf:
+          - *id002
+          - type: 'null'
+        startedAt:
+          anyOf:
+          - *id008
+          - type: 'null'
+        finishedAt:
+          anyOf:
+          - *id008
+          - type: 'null'
+        finishReason:
+          anyOf:
+          - *id003
+          - type: 'null'
+      required:
+      - matchId
+      - mode
+      - seasonId
+      - result
+      - winnerId
+      - opponent
+      - eloBefore
+      - eloAfter
+      - eloDelta
+      - durationSeconds
+      - startedAt
+      - finishedAt
+      - finishReason
+    Match:
+      type: object
+      properties:
+        matchId: *id001
+        modeId: *id003
+        seasonId: *id001
+        status: *id003
+        winnerId:
+          anyOf:
+          - *id001
+          - type: 'null'
+        serverId:
+          anyOf:
+          - *id001
+          - type: 'null'
+        finishReason:
+          anyOf:
+          - *id003
+          - type: 'null'
+        createdAt: *id008
+      required:
+      - matchId
+      - modeId
+      - seasonId
+      - status
+      - winnerId
+      - serverId
+      - finishReason
+      - createdAt
+    Session:
+      type: object
+      properties:
+        token: *id003
+        player_id: *id001
+        expires_at: *id008
+      required:
+      - token
+      - player_id
+      - expires_at
+    Permit:
+      type: object
+      properties:
+        matchId: *id001
+        serverId: *id001
+        arenaId: *id001
+        serverAddress: *id003
+        token: *id003
+        expiresInSeconds: *id002
+      required:
+      - matchId
+      - serverId
+      - arenaId
+      - serverAddress
+      - token
+      - expiresInSeconds
+    Assignment:
+      type: object
+      properties:
+        matchId: *id001
+        modeId: *id003
+        status: *id003
+        arenaId: *id001
+        arenaName: *id003
+        bestOf: *id002
+        participants:
+          type: array
+          items:
+            type: object
+            properties:
+              playerId: *id001
+              elyUuid:
+                anyOf:
+                - *id001
+                - type: 'null'
+              nickname: *id003
+            required:
+            - playerId
+            - elyUuid
+            - nickname
+      required:
+      - matchId
+      - modeId
+      - status
+      - arenaId
+      - arenaName
+      - bestOf
+      - participants
