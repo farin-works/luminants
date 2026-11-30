@@ -1,0 +1,65 @@
+name: Luminants Backend CI
+
+on:
+  push:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.7-alpine
+        env:
+          POSTGRES_USER: luminants
+          POSTGRES_PASSWORD: integration-only-password
+          POSTGRES_DB: luminants
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd 'pg_isready -U luminants -d luminants'
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7.4.7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd 'redis-cli ping'
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgres://luminants:integration-only-password@127.0.0.1:5432/luminants?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Verify dependencies
+        run: go mod verify
+      - name: Compile
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test including PostgreSQL Redis and race detector
+        run: go test -race -count=1 ./...
+      - name: Validate Docker Compose configuration
+        run: docker compose -f deployments/compose.yaml config --quiet
