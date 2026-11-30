@@ -1,0 +1,7 @@
+.git
+.agents
+skills-lock.json
+.env
+**/*_test.go
+README.md
+tests

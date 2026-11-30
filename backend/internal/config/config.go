@@ -2,9 +2,9 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -71,10 +71,13 @@ func Load() (Config, error) {
 	if c.AppEnv == "production" && len(c.ServerAPIKey) < 32 {
 		return Config{}, fmt.Errorf("SERVER_API_KEY must be at least 32 bytes in production")
 	}
-	if !strings.HasPrefix(c.ElyBySessionURL, "https://") && c.AppEnv == "production" {
+	endpoint, err := url.Parse(c.ElyBySessionURL)
+	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return Config{}, fmt.Errorf("invalid ELYBY_SESSION_URL")
+	}
+	if endpoint.Scheme != "https" && c.AppEnv == "production" {
 		return Config{}, fmt.Errorf("ELYBY_SESSION_URL requires HTTPS in production")
 	}
-	var err error
 	if c.SessionTTL, err = duration("SESSION_TTL", "15m"); err != nil {
 		return Config{}, err
 	}
