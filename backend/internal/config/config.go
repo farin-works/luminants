@@ -21,6 +21,8 @@ type Config struct {
 	TopLimit            int
 	MatchAcceptTimeout  time.Duration
 	MatchJoinTimeout    time.Duration
+	QueueTTL            time.Duration
+	RematchCooldown     time.Duration
 	ServerHeartbeatTTL  time.Duration
 	DefaultElo          int
 	RatingDefaultK      int
@@ -41,6 +43,14 @@ func duration(name, fallback string) (time.Duration, error) {
 	v, err := time.ParseDuration(env(name, fallback))
 	if err != nil || v <= 0 {
 		return 0, fmt.Errorf("%s must be a positive duration", name)
+	}
+	return v, nil
+}
+
+func optionalDuration(name, fallback string) (time.Duration, error) {
+	v, err := time.ParseDuration(env(name, fallback))
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative duration", name)
 	}
 	return v, nil
 }
@@ -88,6 +98,12 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if c.MatchJoinTimeout, err = duration("MATCH_JOIN_TIMEOUT", "30s"); err != nil {
+		return Config{}, err
+	}
+	if c.QueueTTL, err = duration("MATCH_QUEUE_TTL", "5m"); err != nil {
+		return Config{}, err
+	}
+	if c.RematchCooldown, err = optionalDuration("MATCH_REMATCH_COOLDOWN", "60s"); err != nil {
 		return Config{}, err
 	}
 	if c.ServerHeartbeatTTL, err = duration("SERVER_HEARTBEAT_TTL", "30s"); err != nil {
