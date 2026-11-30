@@ -10,6 +10,7 @@ import (
 	"github.com/farin-works/luminants/backend/internal/sanctions"
 	"github.com/farin-works/luminants/backend/internal/sessions"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"os"
 	"strings"
@@ -193,6 +194,61 @@ func TestMatchLifecycle(t *testing.T) {
 	if _, e = ms.CreateQueued(ctx, "sumo", season, a, b, region, entryA.Ticket, entryB.Ticket); !errors.Is(e, matches.ErrConflict) {
 		t.Fatalf("durable duplicate tickets: %v", e)
 	}
+	// The default cooldown keeps recent opponents queued without consuming their
+	// tickets, but permits another eligible opponent in the same group.
+	_, e = q.Join(ctx, a, "sumo", region)
+	must(t, e)
+	_, e = q.Join(ctx, b, "sumo", region)
+	must(t, e)
+	blocked, e := q.MatchOnce(ctx)
+	must(t, e)
+	if blocked != nil {
+		t.Fatal("recent opponents matched during cooldown")
+	}
+	for _, id := range []uuid.UUID{a, b} {
+		v, e := q.Status(ctx, id)
+		must(t, e)
+		if v == nil {
+			t.Fatal("cooldown consumed queue ticket")
+		}
+	}
+	// The same pair is not blocked for a different mode or region.
+	for _, scope := range [][2]string{{"uhc", region}, {"sumo", "other-region"}} {
+		recent, e := ms.RecentOpponent(ctx, scope[0], scope[1], b, a, time.Minute)
+		must(t, e)
+		if recent {
+			t.Fatalf("cooldown leaked to %v", scope)
+		}
+	}
+	_, e = q.Join(ctx, c, "sumo", region)
+	must(t, e)
+	alternative, e := q.MatchOnce(ctx)
+	must(t, e)
+	if alternative == nil {
+		t.Fatal("cooldown prevented alternative opponent")
+	}
+	var countC int
+	must(t, db.QueryRow(ctx, "SELECT count(*) FROM match_participants WHERE match_id=$1 AND player_id=$2", alternative.ID, c).Scan(&countC))
+	if countC != 1 {
+		t.Fatal("matched the recent pair instead of alternative")
+	}
+	must(t, ms.Decline(ctx, alternative.ID, c))
+	for _, id := range []uuid.UUID{a, b, c} {
+		must(t, q.Leave(ctx, id))
+	}
+	// Expire the prior finished match's cooldown using database time.
+	_, e = db.Exec(ctx, "UPDATE matches SET started_at=now()-interval '2 minutes',finished_at=now()-interval '61 seconds' WHERE id=$1", m.ID)
+	must(t, e)
+	_, e = q.Join(ctx, a, "sumo", region)
+	must(t, e)
+	_, e = q.Join(ctx, b, "sumo", region)
+	must(t, e)
+	rematch, e := q.MatchOnce(ctx)
+	must(t, e)
+	if rematch == nil {
+		t.Fatal("expired cooldown still blocked rematch")
+	}
+	must(t, ms.Decline(ctx, rematch.ID, a))
 	// Logical per-player expiry allows a fresh queue join and cleans both indexes.
 	short := matchmaking.New(db, r, ms)
 	short.SetQueueTTL(time.Millisecond)
@@ -212,7 +268,54 @@ func TestMatchLifecycle(t *testing.T) {
 	must(t, e)
 	must(t, ms.Accept(ctx, next.ID, a))
 	must(t, ms.Accept(ctx, next.ID, b))
-	must(t, ms.Fail(ctx, next.ID, server))
+	// A heartbeat restored while maintenance waits on the server row must win.
+	_, e = db.Exec(ctx, "UPDATE game_servers SET status='OFFLINE',last_heartbeat=now()-interval '2 minutes' WHERE id=$1", server)
+	must(t, e)
+	restore, e := db.Begin(ctx)
+	must(t, e)
+	defer restore.Rollback(context.WithoutCancel(ctx))
+	_, e = restore.Exec(ctx, "UPDATE game_servers SET status='ONLINE',last_heartbeat=now() WHERE id=$1", server)
+	must(t, e)
+	done := make(chan error, 1)
+	go func() { done <- ms.FailIfServerOffline(ctx, next.ID, server, 30*time.Second) }()
+	// Observe maintenance's match lock before committing the restored heartbeat.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		probe, e := db.Begin(ctx)
+		must(t, e)
+		var id uuid.UUID
+		e = probe.QueryRow(ctx, "SELECT id FROM matches WHERE id=$1 FOR UPDATE NOWAIT", next.ID).Scan(&id)
+		must(t, probe.Rollback(ctx))
+		var pgErr *pgconn.PgError
+		if errors.As(e, &pgErr) && pgErr.Code == "55P03" {
+			break
+		}
+		must(t, e)
+		if time.Now().After(deadline) {
+			t.Fatal("maintenance did not lock match")
+		}
+		timer := time.NewTimer(time.Millisecond)
+		<-timer.C
+	}
+	must(t, restore.Commit(ctx))
+	must(t, <-done)
+	recoveredMatch, e := ms.Get(ctx, next.ID, a)
+	must(t, e)
+	if recoveredMatch.Status != "WAITING_FOR_PLAYERS" {
+		t.Fatalf("restored heartbeat wrongly failed match: %s", recoveredMatch.Status)
+	}
+	// A genuinely stale heartbeat causes infrastructure failure without Elo.
+	_, e = db.Exec(ctx, "UPDATE game_servers SET last_heartbeat=now()-interval '2 minutes' WHERE id=$1", server)
+	must(t, e)
+	must(t, ms.FailIfServerOffline(ctx, next.ID, server, 30*time.Second))
+	must(t, ms.FailIfServerOffline(ctx, next.ID, server, 30*time.Second))
+	must(t, gs.Heartbeat(ctx, server))
+	failedMatch, e := ms.Get(ctx, next.ID, a)
+	must(t, e)
+	if failedMatch.Status != "TECHNICAL_FAILURE" {
+		t.Fatalf("stale server not failed: %s", failedMatch.Status)
+	}
+
 	must(t, db.QueryRow(ctx, "SELECT count(*) FROM rating_transactions WHERE match_id=$1", next.ID).Scan(&n))
 	if n != 0 {
 		t.Fatal("server failure altered Elo")

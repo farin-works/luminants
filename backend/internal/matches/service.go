@@ -62,17 +62,21 @@ func event(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind string) error {
 	return e
 }
 func (s *Service) Create(ctx context.Context, mode string, season, a, b uuid.UUID, region string) (Match, error) {
-	return s.create(ctx, mode, season, a, b, region, uuid.Nil, uuid.Nil)
+	return s.create(ctx, mode, season, a, b, region, uuid.Nil, uuid.Nil, 0)
 }
 
 // CreateQueued durably consumes queue tickets in the same transaction as match creation.
-func (s *Service) CreateQueued(ctx context.Context, mode string, season, a, b uuid.UUID, region string, ticketA, ticketB uuid.UUID) (Match, error) {
+func (s *Service) CreateQueued(ctx context.Context, mode string, season, a, b uuid.UUID, region string, ticketA, ticketB uuid.UUID, cooldown ...time.Duration) (Match, error) {
 	if ticketA == uuid.Nil || ticketB == uuid.Nil || ticketA == ticketB {
 		return Match{}, ErrConflict
 	}
-	return s.create(ctx, mode, season, a, b, region, ticketA, ticketB)
+	var wait time.Duration
+	if len(cooldown) > 0 {
+		wait = cooldown[0]
+	}
+	return s.create(ctx, mode, season, a, b, region, ticketA, ticketB, wait)
 }
-func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUID, region string, ticketA, ticketB uuid.UUID) (m Match, e error) {
+func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUID, region string, ticketA, ticketB uuid.UUID, cooldown time.Duration) (m Match, e error) {
 	if a == b || a == uuid.Nil || b == uuid.Nil {
 		return m, ErrConflict
 	}
@@ -111,6 +115,15 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 		}
 		if busy {
 			return ErrConflict
+		}
+		if cooldown > 0 {
+			recent, e := recentOpponent(ctx, tx, mode, region, a, b, cooldown)
+			if e != nil {
+				return e
+			}
+			if recent {
+				return ErrConflict
+			}
 		}
 		var id uuid.UUID
 		e = tx.QueryRow(ctx, `INSERT INTO matches(mode_id,season_id,status,accept_deadline) SELECT g.id,s.id,'AWAITING_ACCEPTANCE',now()+$3*interval '1 second' FROM game_modes g CROSS JOIN seasons s WHERE g.id=$1 AND g.enabled AND s.id=$2 AND s.status='ACTIVE' RETURNING id`, mode, season, s.acceptTimeout.Seconds()).Scan(&id)
@@ -452,3 +465,58 @@ func (s *Service) SetInitialElo(elo int) {
 	}
 }
 func (s *Service) InitialElo() int { return s.ratingPolicy.InitialElo }
+
+// RecentOpponent checks completed matches in the same mode and server region.
+func (s *Service) RecentOpponent(ctx context.Context, mode, region string, a, b uuid.UUID, cooldown time.Duration) (bool, error) {
+	return recentOpponent(ctx, s.db, mode, region, a, b, cooldown)
+}
+
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func recentOpponent(ctx context.Context, q rowQuerier, mode, region string, a, b uuid.UUID, cooldown time.Duration) (bool, error) {
+	if cooldown <= 0 {
+		return false, nil
+	}
+	var recent bool
+	e := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM matches m JOIN game_servers g ON g.id=m.game_server_id JOIN match_participants a ON a.match_id=m.id AND a.player_id=$3 JOIN match_participants b ON b.match_id=m.id AND b.player_id=$4 WHERE m.mode_id=$1 AND g.region=$2 AND m.status='FINISHED' AND m.finished_at>clock_timestamp()-$5*interval '1 second')`, mode, region, a, b, cooldown.Seconds()).Scan(&recent)
+	return recent, e
+}
+
+// FailIfServerOffline rechecks a maintenance candidate under both row locks.
+// A recovered heartbeat or already terminal match makes the operation a no-op.
+func (s *Service) FailIfServerOffline(ctx context.Context, id, server uuid.UUID, staleTTL time.Duration) error {
+	if staleTTL <= 0 {
+		return ErrConflict
+	}
+	return s.transact(ctx, func(tx pgx.Tx) error {
+		m, e := lock(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if m.ServerID == nil || *m.ServerID != server {
+			return ErrForbidden
+		}
+		switch m.Status {
+		case "AWAITING_ACCEPTANCE", "PREPARING", "WAITING_FOR_PLAYERS", "PLAYING":
+		default:
+			return nil
+		}
+		// Lock first, then evaluate against the latest committed row and actual
+		// database time, including time spent waiting for a concurrent heartbeat.
+		var lockedServer uuid.UUID
+		if e = tx.QueryRow(ctx, "SELECT id FROM game_servers WHERE id=$1 FOR UPDATE", server).Scan(&lockedServer); e != nil {
+			return e
+		}
+		var offline bool
+		e = tx.QueryRow(ctx, `SELECT status='OFFLINE' OR last_heartbeat IS NULL OR last_heartbeat<=clock_timestamp()-$2*interval '1 second' FROM game_servers WHERE id=$1`, server, staleTTL.Seconds()).Scan(&offline)
+		if e != nil {
+			return e
+		}
+		if !offline {
+			return nil
+		}
+		return fail(ctx, tx, id)
+	})
+}

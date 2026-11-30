@@ -27,20 +27,29 @@ type Entry struct {
 	Ticket   uuid.UUID `json:"ticket"`
 }
 type Service struct {
-	db  *pgxpool.Pool
-	r   *redis.Client
-	m   *matches.Service
-	ttl time.Duration
+	db              *pgxpool.Pool
+	r               *redis.Client
+	m               *matches.Service
+	ttl             time.Duration
+	rematchCooldown time.Duration
 }
 
 func New(db *pgxpool.Pool, r *redis.Client, m *matches.Service) *Service {
-	return &Service{db: db, r: r, m: m, ttl: 5 * time.Minute}
+	return &Service{db: db, r: r, m: m, ttl: 5 * time.Minute, rematchCooldown: time.Minute}
 }
 
 // SetQueueTTL configures queue lifetime before the service starts.
 func (s *Service) SetQueueTTL(ttl time.Duration) {
 	if ttl > 0 {
 		s.ttl = ttl
+	}
+}
+
+// SetRematchCooldown configures the minimum repeat-opponent interval before startup.
+// Zero disables the cooldown.
+func (s *Service) SetRematchCooldown(d time.Duration) {
+	if d >= 0 {
+		s.rematchCooldown = d
 	}
 }
 
@@ -289,6 +298,13 @@ func (s *Service) MatchOnce(ctx context.Context) (*matches.Match, error) {
 				if !compatible(b.entry, a, now) {
 					continue
 				}
+				recent, e := s.m.RecentOpponent(ctx, a.ModeID, a.Region, b.entry.PlayerID, a.PlayerID, s.rematchCooldown)
+				if e != nil {
+					return nil, e
+				}
+				if recent {
+					continue
+				}
 				token, e := claimScript.Run(ctx, s.r, keys(), b.entry.PlayerID.String(), a.PlayerID.String(), b.raw, raw, uuid.NewString()).Text()
 				if e != nil {
 					return nil, e
@@ -297,7 +313,7 @@ func (s *Service) MatchOnce(ctx context.Context) (*matches.Match, error) {
 					continue
 				}
 				attemptCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-				m, e := s.m.CreateQueued(attemptCtx, a.ModeID, a.SeasonID, b.entry.PlayerID, a.PlayerID, a.Region, b.entry.Ticket, a.Ticket)
+				m, e := s.m.CreateQueued(attemptCtx, a.ModeID, a.SeasonID, b.entry.PlayerID, a.PlayerID, a.Region, b.entry.Ticket, a.Ticket, s.rematchCooldown)
 				stop()
 				done := "0"
 				if e == nil {
