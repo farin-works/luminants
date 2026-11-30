@@ -250,6 +250,15 @@ func TestChallengeProofLifecycle(t *testing.T) {
 	db := database(t)
 	r := redisClient(t)
 	ctx := t.Context()
+	const limitKey = "auth:challenge:limit:steve"
+	must(t, r.Del(ctx, limitKey).Err())
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := r.Del(cleanup, limitKey).Err(); err != nil {
+			t.Error(err)
+		}
+	})
 	identity := uuid.New()
 	var status atomic.Int32
 	status.Store(200)
@@ -339,4 +348,29 @@ func TestChallengeProofLifecycle(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("failed/replayed challenge issued sessions: %d", count)
 	}
+}
+
+func TestChallengeCreationRateLimit(t *testing.T) {
+	r := redisClient(t)
+	ctx := t.Context()
+	name := "User" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+	limitKey := "auth:challenge:limit:" + strings.ToLower(name)
+	service := auth.NewService(r, nil, nil, nil, time.Minute)
+	for range 5 {
+		challenge, err := service.Challenge(ctx, name)
+		must(t, err)
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = r.Del(cleanup, "auth:challenge:"+challenge.ID).Err()
+		})
+	}
+	if _, err := service.Challenge(ctx, name); !errors.Is(err, auth.ErrRateLimited) {
+		t.Fatalf("unthrottled challenge: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = r.Del(cleanup, limitKey).Err()
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/farin-works/luminants/backend/internal/players"
@@ -14,6 +15,7 @@ import (
 )
 
 var ErrInvalidChallenge = errors.New("invalid or expired challenge")
+var ErrRateLimited = errors.New("too many Ely.by challenges")
 var ErrInvalidUsername = errors.New("invalid Minecraft username")
 var usernamePattern = regexp.MustCompile("^[A-Za-z0-9_]{1,16}$")
 var challengePattern = regexp.MustCompile("^[0-9a-f]{40}$")
@@ -44,6 +46,16 @@ func (s *Service) Challenge(ctx context.Context, username string) (Challenge, er
 	}
 	if s.ttl <= 0 {
 		return Challenge{}, errors.New("invalid challenge TTL")
+	}
+	// Limit challenge creation across WebSocket connections. Redis makes this
+	// work with several backend instances and fail closed on Redis outages.
+	const limiter = `local count=redis.call('INCR',KEYS[1]); if count==1 then redis.call('PEXPIRE',KEYS[1],60000) end; return count`
+	attempts, err := s.redis.Eval(ctx, limiter, []string{"auth:challenge:limit:" + strings.ToLower(username)}).Int64()
+	if err != nil {
+		return Challenge{}, err
+	}
+	if attempts > 5 {
+		return Challenge{}, ErrRateLimited
 	}
 	for range 3 {
 		var b [20]byte
