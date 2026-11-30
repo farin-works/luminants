@@ -324,8 +324,14 @@ func (s *Service) Finish(ctx context.Context, id, server, winner uuid.UUID, reas
 			return e
 		}
 		policy := s.ratingPolicy
-		if e = tx.QueryRow(ctx, "SELECT k_factor FROM game_modes WHERE id=$1", m.ModeID).Scan(&policy.DefaultK); e != nil {
+		var modeK int
+		if e = tx.QueryRow(ctx, "SELECT k_factor FROM game_modes WHERE id=$1", m.ModeID).Scan(&modeK); e != nil {
 			return e
+		}
+		// A mode's explicit K takes priority. The seeded default K=32 may
+		// be overridden by RATING_DEFAULT_K without rewriting mode rows.
+		if modeK != 32 || policy.DefaultK <= 0 {
+			policy.DefaultK = modeK
 		}
 		if e = ratings.ApplyResult(ctx, tx, id, winner, policy); e != nil {
 			return e
@@ -462,6 +468,12 @@ func (s *Service) SetRatingPolicy(highK, threshold int) {
 func (s *Service) SetInitialElo(elo int) {
 	if elo > 0 {
 		s.ratingPolicy.InitialElo = elo
+	}
+}
+
+func (s *Service) SetDefaultK(k int) {
+	if k > 0 {
+		s.ratingPolicy.DefaultK = k
 	}
 }
 func (s *Service) InitialElo() int { return s.ratingPolicy.InitialElo }

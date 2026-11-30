@@ -16,16 +16,23 @@ func TestLoadPolicy(t *testing.T) {
 	t.Setenv("RATING_HIGH_ELO_K", "20")
 	t.Setenv("RATING_HIGH_ELO_THRESHOLD", "2100")
 	t.Setenv("LUMINANT_TOP_LIMIT", "10")
+	t.Setenv("MATCH_QUEUE_TTL", "8m")
+	t.Setenv("MATCH_REMATCH_COOLDOWN", "0s")
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SessionTTL != 5*time.Minute || c.DefaultElo != 1200 || c.RatingDefaultK != 40 || c.RatingHighEloK != 20 || c.RatingHighThreshold != 2100 || c.TopLimit != 10 {
+	if c.SessionTTL != 5*time.Minute || c.QueueTTL != 8*time.Minute || c.RematchCooldown != 0 || c.DefaultElo != 1200 || c.RatingDefaultK != 40 || c.RatingHighEloK != 20 || c.RatingHighThreshold != 2100 || c.TopLimit != 10 {
 		t.Fatalf("policy not loaded: %+v", c)
 	}
 	t.Setenv("LUMINANT_TOP_LIMIT", "1001")
 	if _, err = Load(); err == nil {
 		t.Fatal("invalid top limit accepted")
+	}
+	t.Setenv("LUMINANT_TOP_LIMIT", "10")
+	t.Setenv("MATCH_QUEUE_TTL", "-2m")
+	if _, err = Load(); err == nil {
+		t.Fatal("negative queue TTL accepted")
 	}
 }
 
