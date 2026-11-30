@@ -1,0 +1,13 @@
+.env
+.env.*
+.git
+.agents
+skills-lock.json
+**/.git
+**/.env
+**/.env.*
+**/node_modules
+**/*.log
+**/*_test.go
+tests
+README.md

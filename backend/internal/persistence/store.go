@@ -3,6 +3,8 @@ package persistence
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/farin-works/luminants/backend/internal/config"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -14,9 +16,11 @@ type Store struct {
 }
 
 func Open(ctx context.Context, c config.Config) (*Store, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	db, err := pgxpool.New(ctx, c.DatabaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("postgres configuration: %w", err)
+		return nil, fmt.Errorf("invalid postgres connection configuration")
 	}
 	s := &Store{DB: db}
 	if err = db.Ping(ctx); err != nil {
@@ -26,7 +30,7 @@ func Open(ctx context.Context, c config.Config) (*Store, error) {
 	opts, err := redis.ParseURL(c.RedisURL)
 	if err != nil {
 		s.Close()
-		return nil, fmt.Errorf("redis configuration: %w", err)
+		return nil, fmt.Errorf("invalid redis connection configuration")
 	}
 	s.Redis = redis.NewClient(opts)
 	if err = s.Redis.Ping(ctx).Err(); err != nil {
