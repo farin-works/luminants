@@ -97,13 +97,13 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 		}
 		return id
 	}
-	finish := func(id, winner uuid.UUID) error {
+	finish := func(id, winner uuid.UUID, policies ...ratings.Policy) error {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		if err := ratings.ApplyResult(ctx, tx, id, winner); err != nil {
+		if err := ratings.ApplyResult(ctx, tx, id, winner, policies...); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE matches SET status='FINISHED',winner_id=$2,finished_at=now() WHERE id=$1", id, winner); err != nil {
@@ -144,6 +144,33 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 	win, err = rs.Get(ctx, a, "sumo", season, 1000)
 	if err != nil || win.MatchesPlayed != 10 || win.Tier.Calibrating {
 		t.Fatalf("calibration %+v %v", win, err)
+	}
+	// Two simultaneous settlements must not lose a rating update.
+	first, second := create("sumo"), create("sumo")
+	results := make(chan error, 2)
+	go func() { results <- finish(first, a) }()
+	go func() { results <- finish(second, a) }()
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	win, err = rs.Get(ctx, a, "sumo", season, 1000)
+	if err != nil || win.MatchesPlayed != 12 || win.Wins != 12 {
+		t.Fatalf("concurrent settlement %+v %v", win, err)
+	}
+	policy := ratings.Policy{InitialElo: 1200, DefaultK: 40, HighK: 20, HighThreshold: 2100}
+	custom := ratings.New(pool, policy)
+	before, err := custom.Get(ctx, a, "uhc", season, 1000)
+	if err != nil || before.Elo != 1200 {
+		t.Fatalf("custom initial %+v %v", before, err)
+	}
+	if err := finish(create("uhc"), a, policy); err != nil {
+		t.Fatal(err)
+	}
+	configured, err := custom.Get(ctx, a, "uhc", season, 1000)
+	if err != nil || configured.Elo != 1220 {
+		t.Fatalf("custom K %+v %v", configured, err)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE player_ratings SET elo=2200 WHERE mode_id='sumo'"); err != nil {
 		t.Fatal(err)
