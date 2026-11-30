@@ -49,9 +49,7 @@ MATCH_QUEUE_TTL (по умолчанию 5m) задаёт срок жизни з
 
 SERVER_API_KEY — bootstrap-секрет оператора длиной не менее 32 байт. Без него регистрация серверов отключена. В production обязательны этот ключ и HTTPS для Ely.by. Для внешнего доступа требуется TLS-прокси и ограничение /internal, /metrics доверенной сетью; HTTP Compose предназначен для локальной разработки.
 
-## CI и метрики
-
-Workflow [.github/workflows/backend-ci.yml](../.github/workflows/backend-ci.yml) на push и pull request с изменениями backend или workflow запускает PostgreSQL 17.7 и Redis 7.4.7, проверяет зависимости, сборку, go vet, полный go test -race -count=1 ./... и конфигурацию Docker Compose. Это конфигурация CI, а не утверждение об успешном удалённом запуске.
+## Метрики
 
 Метрики /metrics: luminants_http_requests_total и luminants_http_errors_total (ответы HTTP со статусом >=400). Это общие счётчики процесса, без разбивки по статусам и без учёта ошибок WebSocket-сообщений.
 
