@@ -643,6 +643,79 @@ fn redact_token(line: String, token: &str) -> String {
         line.replace(token, "[ELY_TOKEN_REDACTED]")
     }
 }
+
+// HotSpot writes -XX:ErrorFile itself on SIGSEGV, before the launcher can
+// redact its stdout/stderr. The fatal report includes the *complete game
+// command line*, including Minecraft's Ely.by --accessToken argument. Confine
+// it to a private directory and replace every occurrence of that exact token
+// immediately after the Java process exits. Keep the native stack trace.
+fn private_jvm_reports(game: &Path) -> Res<PathBuf> {
+    let directory = download::safe_join(game, "logs/private")?;
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(directory)
+}
+
+fn redact_jvm_fatal_reports(directory: &Path, token: &str) -> Res<usize> {
+    if token.is_empty() {
+        return Ok(0);
+    }
+    let mut redacted_count = 0;
+    for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(pid) = name
+            .strip_prefix("hs_err_pid")
+            .and_then(|suffix| suffix.strip_suffix(".log"))
+        else {
+            continue;
+        };
+        if pid.is_empty() || pid.len() > 15 || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !metadata.file_type().is_file() || unsafe_filesystem_link(&metadata) {
+            return Err("Unsafe HotSpot crash report path".into());
+        }
+        if metadata.len() > 16 * 1024 * 1024 {
+            return Err("HotSpot crash report exceeds safe size limit".into());
+        }
+        let original = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let needle = token.as_bytes();
+        let mut result = Vec::with_capacity(original.len());
+        let mut offset = 0;
+        let mut changed = false;
+        while let Some(found) = original[offset..]
+            .windows(needle.len())
+            .position(|bytes| bytes == needle)
+        {
+            let start = offset + found;
+            result.extend_from_slice(&original[offset..start]);
+            result.extend_from_slice(b"[ELY_TOKEN_REDACTED]");
+            offset = start + needle.len();
+            changed = true;
+        }
+        if !changed {
+            continue;
+        }
+        result.extend_from_slice(&original[offset..]);
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut temporary, &result).map_err(|e| e.to_string())?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary.persist(path).map_err(|e| e.to_string())?;
+        redacted_count += 1;
+    }
+    Ok(redacted_count)
+}
+
 fn prepare_game_log(game: &Path) -> Res<std::fs::File> {
     let path = download::safe_join(game, "logs/luminants-launcher.log")?;
     let parent = path.parent().ok_or("Missing logs directory")?;
@@ -1475,6 +1548,7 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     ]);
     vars.extend(game_identity(&session));
     let log = prepare_game_log(&r)?;
+    let fatal_reports = private_jvm_reports(&r)?;
     let log = Arc::new(tokio::sync::Mutex::new(tokio::fs::File::from_std(log)));
     let prefix = launch_prefix::parse(&s.launch_prefix)?;
     let executable = prefix
@@ -1486,7 +1560,40 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let mut jvm_args = vec![
         format!("-javaagent:{}=ely.by", agent.display()),
         format!("-Xmx{}M", s.memory_mb),
+        format!(
+            "-XX:ErrorFile={}",
+            fatal_reports.join("hs_err_pid%p.log").display()
+        ),
     ];
+    // The native lobby can reopen this exact Launcher instance when its
+    // Ely.by session expires; the browser never receives this executable path.
+    if let Ok(exe) = std::env::current_exe() {
+        jvm_args.push(format!("-Dluminants.launcher.path={}", exe.display()));
+    }
+    // An optional deployment URL is supplied by the Launcher operator, not
+    // by React or the player game arguments. Remote API access requires TLS.
+    if let Ok(raw_url) = std::env::var("LUMINANTS_BACKEND_URL") {
+        if !raw_url.is_empty() {
+            let backend =
+                url::Url::parse(&raw_url).map_err(|e| format!("Invalid backend URL: {e}"))?;
+            let host = backend.host_str().unwrap_or("");
+            let local = matches!(host, "127.0.0.1" | "::1" | "localhost" | "[::1]");
+            if !(backend.scheme() == "https" || (backend.scheme() == "http" && local))
+                || !backend.username().is_empty()
+                || backend.password().is_some()
+                || backend.query().is_some()
+                || backend.fragment().is_some()
+                || backend.path() != "/"
+                || raw_url.chars().any(char::is_control)
+                || raw_url.len() > 2048
+            {
+                return Err(
+                    "Luminants backend URL must be an HTTPS origin (HTTP only on localhost)".into(),
+                );
+            }
+            jvm_args.push(format!("-Dluminants.backend.url={backend}"));
+        }
+    }
     jvm_args.extend(s.jvm_args.iter().cloned());
     jvm_args.extend(engine::substitute(&plan.jvm, &vars)?);
     let mut _jvm_argfile = None;
@@ -1549,6 +1656,7 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let stdout = child.stdout.take().ok_or("Could not capture game output")?;
     let stderr = child.stderr.take().ok_or("Could not capture game errors")?;
     let protected_token: Arc<str> = Arc::from(session.access_token);
+    let fatal_redaction_token = protected_token.clone();
     let out = tokio::spawn(capture_game_stream(
         stdout,
         log.clone(),
@@ -1574,6 +1682,14 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let logs = out.await;
     let errors = err.await;
     let sync = log.lock().await.sync_all().await;
+    // HotSpot's own report bypasses capture_game_stream. The VM is no longer
+    // writing it at this point, so replacement is atomic and preserves the
+    // useful stack while removing the credential.
+    let fatal_redaction = tokio::task::spawn_blocking(move || {
+        redact_jvm_fatal_reports(&fatal_reports, &fatal_redaction_token)
+    })
+    .await
+    .map_err(|_| "HotSpot crash report redaction task failed")?;
     // Restore the window even when a process, logging task, or disk sync
     // fails. Do not let a diagnostics failure strand the UI hidden forever.
     if s.close_on_launch {
@@ -1585,6 +1701,7 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     logs.map_err(|_| "Minecraft stdout reader failed")??;
     errors.map_err(|_| "Minecraft stderr reader failed")??;
     sync.map_err(|e| e.to_string())?;
+    fatal_redaction?;
     if !stopped && !status.success() {
         return Err(format!("Minecraft exited with status {status}"));
     }
@@ -1874,6 +1991,60 @@ fn open_game_logs_directory(app: AppHandle, c: State<'_, Shared>) -> Res<()> {
         .open_path(path.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| e.to_string())
 }
+
+/// Opt-in local integration harness. This is compiled only for development
+/// builds and drives the *existing* launcher installer and authenticated game
+/// launch path with the user's configured game directory and managed Java.
+/// No credentials are exported, logged, injected or replaced.
+#[cfg(debug_assertions)]
+fn maybe_start_local_smoke(app: &mut tauri::App) {
+    if std::env::var("LUMINANTS_LOCAL_SMOKE").as_deref() != Ok("1") {
+        return;
+    }
+    let handle = app.handle().clone();
+    let state = app.state::<Shared>().inner().clone();
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        eprintln!("LUMINANTS_SMOKE: validating installed game");
+        let result: Res<()> = async {
+            initialize(&handle, &state).await?;
+            if snapshot(&state).status != "READY" {
+                eprintln!("LUMINANTS_SMOKE: installing verified game artifacts");
+                update(&handle, &state, "INSTALLING", None);
+                installation(&handle, &state).await?;
+                update(&handle, &state, "READY", None);
+            }
+            eprintln!("LUMINANTS_SMOKE: using managed Launcher Java and Minecraft");
+            update(&handle, &state, "LAUNCHING", None);
+            launch(&handle, &state).await
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                eprintln!("LUMINANTS_SMOKE: Minecraft exited normally");
+                update(&handle, &state, "READY", None);
+            }
+            Err(error) => {
+                eprintln!(
+                    "LUMINANTS_SMOKE: stopped; {}",
+                    if is_account_launch_error(&error) {
+                        error.as_str()
+                    } else {
+                        "launch or installation failed (see Launcher diagnostics)"
+                    }
+                );
+                if is_account_launch_error(&error) {
+                    update(&handle, &state, "READY", Some(error));
+                } else {
+                    update(&handle, &state, "ERROR", Some(error));
+                }
+            }
+        }
+        state.busy.store(false, Ordering::SeqCst);
+    });
+}
 fn main() {
     if let Err(error) = manifest::bundled_manifest() {
         eprintln!("{error}");
@@ -1931,6 +2102,8 @@ fn main() {
                 checkpoint_io: Mutex::new(None),
                 transfer_meter: Mutex::new(TransferMeter::default()),
             }));
+            #[cfg(debug_assertions)]
+            maybe_start_local_smoke(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1957,8 +2130,34 @@ fn main() {
             open_game_logs_directory,
             get_recent_game_log
         ])
-        .run(tauri::generate_context!())
-        .expect("Launcher failed");
+        .build(tauri::generate_context!())
+        .expect("Launcher failed")
+        .run(|app, event| {
+            #[cfg(debug_assertions)]
+            if std::env::var("LUMINANTS_LOCAL_SMOKE").as_deref() == Ok("1") {
+                match event {
+                    tauri::RunEvent::WindowEvent {
+                        event: tauri::WindowEvent::CloseRequested { api, .. },
+                        ..
+                    } => {
+                        eprintln!("LUMINANTS_SMOKE: window close requested");
+                        if app.state::<Shared>().busy.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                        }
+                    }
+                    tauri::RunEvent::ExitRequested { api, code, .. } => {
+                        eprintln!("LUMINANTS_SMOKE: application exit requested ({code:?})");
+                        if code.is_none() && app.state::<Shared>().busy.load(Ordering::SeqCst) {
+                            api.prevent_exit();
+                        }
+                    }
+                    tauri::RunEvent::Exit => {
+                        eprintln!("LUMINANTS_SMOKE: event loop exited");
+                    }
+                    _ => {}
+                }
+            }
+        });
 }
 #[cfg(test)]
 mod settings_tests {
@@ -1984,6 +2183,50 @@ mod settings_tests {
         assert!(read_recent_game_log(game).unwrap().text.is_empty());
         drop(second);
         assert!(read_recent_game_log(game).unwrap().text.is_empty());
+    }
+
+    #[test]
+    fn hotspot_fatal_reports_are_private_and_redact_game_credentials() {
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = private_jvm_reports(temporary.path()).unwrap();
+        let report = dir.join("hs_err_pid1234.log");
+        std::fs::write(
+            &report,
+            b"Command Line: --accessToken local-test-token\nNative frames: C [libglfw.so]\n--accessToken local-test-token\n",
+        )
+        .unwrap();
+        let unrelated = dir.join("other.log");
+        std::fs::write(&unrelated, b"local-test-token").unwrap();
+        assert_eq!(
+            redact_jvm_fatal_reports(&dir, "local-test-token").unwrap(),
+            1
+        );
+        assert_eq!(
+            redact_jvm_fatal_reports(&dir, "local-test-token").unwrap(),
+            0
+        );
+        let content = std::fs::read_to_string(&report).unwrap();
+        assert!(!content.contains("local-test-token"));
+        assert_eq!(content.matches("[ELY_TOKEN_REDACTED]").count(), 2);
+        assert!(content.contains("C [libglfw.so]"));
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"local-test-token");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&report).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let outside = temporary.path().join("outside");
+            std::fs::write(&outside, b"local-test-token").unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("hs_err_pid9999.log")).unwrap();
+            assert!(redact_jvm_fatal_reports(&dir, "local-test-token").is_err());
+            assert_eq!(std::fs::read(&outside).unwrap(), b"local-test-token");
+        }
     }
 
     #[test]

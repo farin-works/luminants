@@ -315,6 +315,9 @@ func TestChallengeProofLifecycle(t *testing.T) {
 			if id != v.result.Player.ID {
 				t.Fatal("invalid proof session")
 			}
+			if v.result.ElyUUID != identity {
+				t.Fatal("authenticated response must bind the verified Ely.by UUID")
+			}
 		} else if !errors.Is(v.err, auth.ErrInvalidChallenge) {
 			t.Fatal(v.err)
 		}

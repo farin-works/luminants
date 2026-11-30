@@ -1,0 +1,67 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.17'
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+base.archivesName = project.archives_base_name
+
+repositories {
+    maven { url 'https://maven.dimaskama.net/releases' }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    implementation "net.dimaskama:mcef-modern:${project.mcef_modern_version}"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+    from('ui/dist') {
+        into 'assets/luminants/web'
+    }
+    from('../assets/Luminants_logo.svg') {
+        into 'assets/luminants/web/media'
+    }
+    from('../assets/lobby_bg.m4a') {
+        into 'assets/luminants/web/media'
+    }
+}
+
+tasks.register('lobbyUiBuild', Exec) {
+    onlyIf { file('ui/package.json').isFile() }
+    workingDir file('ui')
+    commandLine 'pnpm', 'build'
+}
+
+tasks.named('processResources') {
+    dependsOn 'lobbyUiBuild'
+}
+
+tasks.named('jar') {
+    from('LICENSE') { into '' }
+}

@@ -141,6 +141,12 @@ impl Manifest {
                 {
                     return Err("Invalid artifact pin".into());
                 }
+                // The first-party Fabric mod is compiled into the launcher
+                // binary and distributed as immutable, SHA-512 pinned bytes.
+                // No other artifact can opt in to this origin.
+                if m.url == "bundled:luminants" && m.id == "luminants" {
+                    continue;
+                }
                 let url = validate_url(&m.url, false)?;
                 approved_asset_origin(&url, &self.security.asset_hosts)?;
             }
@@ -167,8 +173,13 @@ mod tests {
         assert_eq!(manifest.minecraft.version, "26.2");
         assert_eq!(manifest.minecraft.loader_version, "0.20.1");
         assert_eq!(manifest.minecraft.java_major, 25);
-        assert_eq!(manifest.mods.len(), 7);
+        assert_eq!(manifest.mods.len(), 9);
         assert_eq!(manifest.security.asset_hosts, ["cdn.modrinth.com"]);
+        let bundled = manifest.mods.iter().find(|m| m.id == "luminants").unwrap();
+        let bytes = include_bytes!("../resources/luminants-fabric.jar");
+        assert_eq!(bundled.size, bytes.len() as u64);
+        use sha2::{Digest, Sha512};
+        assert_eq!(bundled.sha512, hex::encode(Sha512::digest(bytes)));
     }
 
     #[test]
@@ -186,6 +197,9 @@ mod tests {
         assert!(manifest.validate().is_err());
         manifest = bundled_manifest().unwrap();
         manifest.security.asset_hosts.push("*.example.org".into());
+        assert!(manifest.validate().is_err());
+        manifest = bundled_manifest().unwrap();
+        manifest.mods[0].url = "bundled:luminants".into();
         assert!(manifest.validate().is_err());
     }
 

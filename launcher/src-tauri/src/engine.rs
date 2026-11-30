@@ -1241,33 +1241,46 @@ pub async fn install(
                 let needs_update =
                     !crate::download::cancellable(cancel, verified(&dest, &a.hash, a.size)).await?;
                 if needs_update {
-                    crate::download::fetch_cached_with_stats(
-                        c,
-                        &a.url,
-                        &staged,
-                        cache,
-                        &a.hash,
-                        a.size,
-                        debug,
-                        cancel,
-                        |n, network| {
-                            let mut p = progress.lock().unwrap();
-                            p.2 = p.2 - p.0[i] + n;
-                            p.0[i] = n;
-                            p.6 = p.6.saturating_sub(p.5[i]).saturating_add(network);
-                            p.5[i] = network;
-                            let bytes = p.2;
-                            let completed = p.1;
-                            if p.4.is_none_or(|t| {
-                                t.elapsed() >= std::time::Duration::from_millis(100)
-                            }) {
-                                p.4 = Some(std::time::Instant::now());
-                                let network_total = p.6;
-                                (p.3)(completed, bytes, total, network_total);
-                            }
-                        },
-                    )
-                    .await?;
+                    if a.url == "bundled:luminants" && a.path == "mods/luminants.jar" {
+                        // This JAR is compiled into the launcher and still
+                        // checked against the signed-in-binary manifest pin.
+                        // It never depends on a mutable remote artifact URL.
+                        const BYTES: &[u8] = include_bytes!("../resources/luminants-fabric.jar");
+                        tokio::fs::write(&staged, BYTES)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if !verified(&staged, &a.hash, a.size).await {
+                            return Err("Bundled Luminants Fabric JAR hash mismatch".into());
+                        }
+                    } else {
+                        crate::download::fetch_cached_with_stats(
+                            c,
+                            &a.url,
+                            &staged,
+                            cache,
+                            &a.hash,
+                            a.size,
+                            debug,
+                            cancel,
+                            |n, network| {
+                                let mut p = progress.lock().unwrap();
+                                p.2 = p.2 - p.0[i] + n;
+                                p.0[i] = n;
+                                p.6 = p.6.saturating_sub(p.5[i]).saturating_add(network);
+                                p.5[i] = network;
+                                let bytes = p.2;
+                                let completed = p.1;
+                                if p.4.is_none_or(|t| {
+                                    t.elapsed() >= std::time::Duration::from_millis(100)
+                                }) {
+                                    p.4 = Some(std::time::Instant::now());
+                                    let network_total = p.6;
+                                    (p.3)(completed, bytes, total, network_total);
+                                }
+                            },
+                        )
+                        .await?;
+                    }
                 }
                 let mut p = progress.lock().unwrap();
                 let n = a.size.unwrap_or_else(|| {

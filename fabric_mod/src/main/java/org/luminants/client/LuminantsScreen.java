@@ -1,0 +1,204 @@
+package org.luminants.client;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import net.dimaskama.mcef.api.MCEFApi;
+import net.dimaskama.mcef.api.MCEFBrowser;
+import com.google.gson.JsonObject;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.render.TextureSetup;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.gui.BlitRenderState;
+import net.minecraft.network.chat.Component;
+import org.joml.Matrix3x2f;
+
+import java.io.IOException;
+import java.util.concurrent.CompletionException;
+
+/**
+ * One MCEF browser inside Minecraft's own render pipeline. Chromium owns only
+ * presentation and pointer/keyboard input; backend identity remains in Java.
+ */
+public final class LuminantsScreen extends Screen {
+    private final LobbyRuntime runtime;
+    private LocalUiServer localUi;
+    private MCEFBrowser browser;
+    private String initializationError;
+    private boolean disposed;
+
+    LuminantsScreen(LobbyRuntime runtime) {
+        super(Component.literal("Luminants"));
+        this.runtime = runtime;
+    }
+
+    @Override
+    protected void init() {
+        if (disposed) return;
+        if (localUi == null) {
+            try {
+                localUi = new LocalUiServer(runtime);
+            } catch (IOException failure) {
+                initializationError = "Luminants UI не найден. Соберите fabric_mod/ui перед запуском.";
+                return;
+            }
+        }
+        if (browser != null) {
+            browser.resize(physicalWidth(), physicalHeight());
+            browser.setFocus(true);
+            return;
+        }
+        // Completion is posted back to the Minecraft render thread.
+        MCEFApi.getInstanceFuture().whenComplete((api, error) ->
+                Minecraft.getInstance().execute(() -> {
+                    if (disposed || Minecraft.getInstance().gui.screen() != this) return;
+                    if (error != null || api == null) {
+                        initializationError = "Не удалось запустить Chromium (MCEF Modern).";
+                        return;
+                    }
+                    try {
+                        browser = api.createBrowser(localUi.url(), false);
+                        browser.resize(physicalWidth(), physicalHeight());
+                        browser.setFocus(true);
+                    } catch (RuntimeException failed) {
+                        initializationError = "Встроенный браузер недоступен.";
+                    }
+                })
+        );
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        graphics.fill(0, 0, width, height, 0xFF101014);
+        if (browser != null) {
+            GpuTextureView view = browser.getTextureView();
+            if (view != null) {
+                graphics.guiRenderState.addGuiElement(new BlitRenderState(
+                        RenderPipelines.GUI_TEXTURED,
+                        TextureSetup.singleTexture(view,
+                                RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)),
+                        new Matrix3x2f(graphics.pose()),
+                        0, 0, width, height,
+                        0.0F, 1.0F, 0.0F, 1.0F,
+                        0xFFFFFFFF,
+                        graphics.scissorStack.peek()
+                ));
+                graphics.requestCursor(browser.getCursorType());
+                return;
+            }
+        }
+        graphics.centeredText(font, "LUMINANTS", width / 2, height / 2 - 24, 0xFFF3F5F8);
+        String browserStage = "Подготовка встроенного интерфейса...";
+        MCEFApi.Initialization progress = LuminantsClient.mcefInitialization();
+        if (progress != null) {
+            browserStage = switch (progress.getStage()) {
+                case NOT_STARTED -> "Подготовка компонентов браузера...";
+                case DOWNLOADING -> "Загрузка нативного Chromium для интерфейса...";
+                case EXTRACTING -> "Распаковка компонентов Chromium...";
+                case INSTALL -> "Установка компонентов Chromium...";
+                case INITIALIZING -> "Инициализация Chromium...";
+                case DONE -> "Запуск интерфейса Luminants...";
+            };
+        }
+        graphics.centeredText(font,
+                initializationError == null ? browserStage : initializationError,
+                width / 2, height / 2 + 6, initializationError == null ? 0xFFB8BEC8 : 0xFFFF516E);
+        JsonObject status = runtime.snapshot();
+        if (initializationError == null && status.has("error") && status.get("error").isJsonObject()) {
+            JsonObject problem = status.getAsJsonObject("error");
+            String explanation = LobbyRuntime.jsonString(problem, "message");
+            if (!explanation.isBlank()) {
+                graphics.centeredText(font, explanation, width / 2, height / 2 + 27, 0xFFFF516E);
+            }
+        }
+        graphics.centeredText(font, "ESC — стандартное меню Minecraft", width / 2, height / 2 + 52, 0xFFB8BEC8);
+    }
+
+    @Override
+    public void onClose() {
+        LuminantsClient.returnToVanilla();
+    }
+
+    @Override
+    public void removed() {
+        disposed = true;
+        if (browser != null) {
+            browser.close();
+            browser = null;
+        }
+        if (localUi != null) {
+            localUi.close();
+            localUi = null;
+        }
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
+        if (browser != null) browser.onMouseClicked(physical(event), doubled);
+        return true;
+    }
+
+    @Override public boolean mouseReleased(MouseButtonEvent event) {
+        if (browser != null) browser.onMouseReleased(physical(event));
+        return true;
+    }
+
+    @Override public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (browser != null) browser.onMouseScrolled((int) (mouseX * xScale()), (int) (mouseY * yScale()), verticalAmount);
+        return true;
+    }
+
+    @Override public void mouseMoved(double x, double y) {
+        if (browser != null) browser.onMouseMoved((int) (x * xScale()), (int) (y * yScale()));
+    }
+
+    // Minecraft Screen.width/height and mouse coordinates use GUI-scaled
+    // pixels. Chromium CSS and its texture must use *physical framebuffer*
+    // pixels, or a 1280x720 game at GUI scale 3 renders a 426x240 browser
+    // magnified threefold, with cropped buttons and scrollbars.
+    private int physicalWidth() {
+        return Math.max(1, Minecraft.getInstance().getWindow().getWidth());
+    }
+
+    private int physicalHeight() {
+        return Math.max(1, Minecraft.getInstance().getWindow().getHeight());
+    }
+
+    private double xScale() {
+        return physicalWidth() / (double) Math.max(1, width);
+    }
+
+    private double yScale() {
+        return physicalHeight() / (double) Math.max(1, height);
+    }
+
+    private MouseButtonEvent physical(MouseButtonEvent event) {
+        return new MouseButtonEvent(event.x() * xScale(), event.y() * yScale(), event.buttonInfo());
+    }
+
+    @Override public boolean keyPressed(KeyEvent event) {
+        if (event.key() == 256) { // GLFW_KEY_ESCAPE
+            onClose();
+            return true;
+        }
+        if (browser != null) browser.onKeyPressed(event);
+        return true;
+    }
+
+    @Override public boolean keyReleased(KeyEvent event) {
+        if (browser != null) browser.onKeyReleased(event);
+        return true;
+    }
+
+    @Override public boolean charTyped(CharacterEvent event) {
+        if (browser != null) browser.onCharTyped(event);
+        return true;
+    }
+
+    @Override public boolean shouldCloseOnEsc() { return true; }
+    @Override public boolean isPauseScreen() { return false; }
+}

@@ -1,0 +1,7 @@
+.gradle/
+build/
+run/
+ui/node_modules/
+ui/dist/
+*.log
+.idea/

@@ -1,0 +1,103 @@
+{
+  "version": 2,
+  "skills": {
+    "fabric": {
+      "source": "hairyf/skills",
+      "commit": "ffa1f904012f48f5bdf34ebb692daa09c778d47f",
+      "sourceType": "github",
+      "skillPath": "skills/fabric/SKILL.md",
+      "computedHash": "b8822ff56e4962bf165e9dd520863f8517c66f5041bf48131b726673dc6c96d3"
+    },
+    "framer-motion-gestures": {
+      "source": "C-Jeril/framer-motion-skills",
+      "commit": "837d7268fc4a3cf5b1f8904616ec97c7485e3eda",
+      "sourceType": "github",
+      "skillPath": "skills/framer-motion-gestures/SKILL.md",
+      "computedHash": "79b45a1cb9ba5acb7a55e96f860e066f434f31d7eaaca5bb732671681c779acb"
+    },
+    "framer-motion-layout": {
+      "source": "C-Jeril/framer-motion-skills",
+      "commit": "837d7268fc4a3cf5b1f8904616ec97c7485e3eda",
+      "sourceType": "github",
+      "skillPath": "skills/framer-motion-layout/SKILL.md",
+      "computedHash": "6a81d3b8cda4f35d5ba49523a92760beb5bc825babd5e399d963231059bfee20"
+    },
+    "framer-motion-react": {
+      "source": "C-Jeril/framer-motion-skills",
+      "commit": "837d7268fc4a3cf5b1f8904616ec97c7485e3eda",
+      "sourceType": "github",
+      "skillPath": "skills/framer-motion-react/SKILL.md",
+      "computedHash": "01d9c4f6d39f1a0081688ed5488a2ff4288db47d6f84294f29f7da794e2b9eb5"
+    },
+    "framer-motion-scroll": {
+      "source": "C-Jeril/framer-motion-skills",
+      "commit": "837d7268fc4a3cf5b1f8904616ec97c7485e3eda",
+      "sourceType": "github",
+      "skillPath": "skills/framer-motion-scroll/SKILL.md",
+      "computedHash": "7f4165bd52849819ac35af3c455197a9eb3335ce9b47f4083c7b42c44e331d80"
+    },
+    "framer-motion-variants": {
+      "source": "C-Jeril/framer-motion-skills",
+      "commit": "837d7268fc4a3cf5b1f8904616ec97c7485e3eda",
+      "sourceType": "github",
+      "skillPath": "skills/framer-motion-variants/SKILL.md",
+      "computedHash": "bdeef458abfd22b8b765765829f4e86ebac8925b76ff5477d75985f2261fd1c8"
+    },
+    "frontend-design": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c"
+    },
+    "impeccable": {
+      "source": "pbakaus/impeccable",
+      "commit": "89dd7ea1627fa5a68fc528212293fa9e46ee8972",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/impeccable/SKILL.md",
+      "computedHash": "f67882e6c8a0707b0451dcf5e39ad8c592e04099987d5fc0fdbfca7e31752ae4"
+    },
+    "migrate-radix-to-base": {
+      "source": "shadcn-ui/ui",
+      "commit": "0e5b2e621a9ee4cf6a604bbe6c5c0d5b70561eb4",
+      "sourceType": "github",
+      "skillPath": "skills/migrate-radix-to-base/SKILL.md",
+      "computedHash": "7644de21e9aa533904def58c30f809ae6574c3cabc6396ab8b03dee751e8ffbe"
+    },
+    "minecraft-modding": {
+      "source": "hairyf/skills",
+      "commit": "ffa1f904012f48f5bdf34ebb692daa09c778d47f",
+      "sourceType": "github",
+      "skillPath": "skills/minecraft-modding/SKILL.md",
+      "computedHash": "03d3d244c5421867b917c80f9f166972e40485abf572e81b39fc27d2f00935a5"
+    },
+    "shadcn": {
+      "source": "shadcn-ui/ui",
+      "commit": "0e5b2e621a9ee4cf6a604bbe6c5c0d5b70561eb4",
+      "sourceType": "github",
+      "skillPath": "skills/shadcn/SKILL.md",
+      "computedHash": "388962d16c7a4f13aaeee0d8f128e50a87df8553d42ef7988c39c0e1c74a40e8"
+    },
+    "vercel-react-best-practices": {
+      "source": "vercel-labs/agent-skills",
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "sourceType": "github",
+      "skillPath": "skills/react-best-practices/SKILL.md",
+      "computedHash": "7991ed4fbecdac23f47c1a40c243e00a212a9e7f3604db93959b3ae11dffe299"
+    },
+    "web-design-guidelines": {
+      "source": "vercel-labs/agent-skills",
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "sourceType": "github",
+      "skillPath": "skills/web-design-guidelines/SKILL.md",
+      "computedHash": "5994e4cfd86144903d2ba750f862b9e36af15e3297aac983679e347b99f6cb71"
+    },
+    "webapp-testing": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/webapp-testing/SKILL.md",
+      "computedHash": "48cd9a742a59250edec6db89cf081ef5465f365e2133f6d6c5e29c380b754b7d"
+    }
+  }
+}

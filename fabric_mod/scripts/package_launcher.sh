@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build a reproducible Fabric JAR and embed its exact bytes in Luminants
+# Launcher. No network publishing, unpinned file URLs or external upload.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+if [ -z "$(printenv JAVA_HOME 2>/dev/null || true)" ]; then
+    echo "Set JAVA_HOME to a Java 25 JDK before packaging Luminants." >&2
+    exit 2
+fi
+
+pnpm --dir ui install --frozen-lockfile
+./gradlew build
+
+version="$(sed -n 's/^mod_version=//p' gradle.properties)"
+if [ -z "$version" ]; then
+    echo "mod_version is missing from gradle.properties" >&2
+    exit 2
+fi
+jar="build/libs/luminants-fabric-$version.jar"
+target="../launcher/src-tauri/resources/luminants-fabric.jar"
+test -f "$jar"
+mkdir -p ../launcher/src-tauri/resources
+cp "$jar" "$target"
+
+python3 - "$target" ../launcher/src/assets/manifest.json <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+jar = Path(sys.argv[1])
+manifest_path = Path(sys.argv[2])
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+first_party = [item for item in manifest["mods"] if item["id"] == "luminants"]
+if len(first_party) != 1 or first_party[0]["url"] != "bundled:luminants":
+    raise SystemExit("Manifest is missing the unique first-party bundled JAR pin")
+data = jar.read_bytes()
+new_digest = hashlib.sha512(data).hexdigest()
+if first_party[0]["sha512"] != new_digest:
+    manifest["revisionNumber"] += 1
+    manifest["revision"] = (
+        f"luminants-{manifest['minecraft']['version']}-"
+        f"{manifest['revisionNumber']:03}"
+    )
+first_party[0]["size"] = len(data)
+first_party[0]["sha512"] = new_digest
+manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print("Bundled Fabric JAR:", jar, "revision:", manifest["revision"],
+      "size:", len(data), "SHA-512:", new_digest)
+PY
+
+echo "Launcher manifest and embedded JAR are synchronized. Rebuild the Launcher to distribute them."

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "luminants",
+  "version": "${version}",
+  "name": "Luminants",
+  "description": "Luminants lobby client. Identity and data are verified against the Luminants backend.",
+  "authors": ["Luminants"],
+  "environment": "client",
+  "entrypoints": {
+    "client": ["org.luminants.client.LuminantsClient"]
+  },
+  "mixins": ["luminants.mixins.json"],
+  "depends": {
+    "minecraft": "26.2",
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "mcef-modern": ">=0.3.3",
+    "java": ">=25"
+  }
+}

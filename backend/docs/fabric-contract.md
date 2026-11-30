@@ -20,7 +20,7 @@ Use Ely.by's session/join with the client's own accessToken, selectedProfile and
 {"v":1,"type":"auth.verify","requestId":"a2","data":{"challengeId":"1234567890123456789012345678901234567890"}}
 ```
 
-auth.authenticated data contains player {id,nickname,country_code,account_status,last_seen_at} and session {token,player_id,expires_at}. This response intentionally uses snake_case fields. Followed by session.snapshot. Failed verification consumes the challenge: start again. Challenge requests are limited to five per connection and five per case-insensitive username per 60-second Redis window across connections. Exceeding either challenge limit yields REQUEST_FAILED. Live provider acceptance remains unverified; see [Ely.by gate](elyby-verification.md) and the opt-in TestLiveElyHasJoined procedure in [README](../README.md).
+auth.authenticated data contains player {id,nickname,country_code,account_status,last_seen_at}, session {token,player_id,expires_at}, and ely_uuid (the UUID actually verified through Ely.by hasJoined). The launcher UUID must be compared with ely_uuid, never with the internal Luminants player.id, which identifies a separate database row. This response intentionally uses snake_case fields. Followed by session.snapshot. Failed verification consumes the challenge: start again. Challenge requests are limited to five per connection and five per case-insensitive username per 60-second Redis window across connections. Exceeding either challenge limit yields REQUEST_FAILED. Live provider acceptance remains unverified; see [Ely.by gate](elyby-verification.md) and the opt-in TestLiveElyHasJoined procedure in [README](../README.md).
 
 For reconnect:
 ```json
