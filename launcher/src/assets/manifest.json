@@ -67,6 +67,8 @@
   },
   "security": {
     "unknownMods": "quarantine",
-    "assetHosts": ["cdn.modrinth.com"]
+    "assetHosts": [
+      "cdn.modrinth.com"
+    ]
   }
 }

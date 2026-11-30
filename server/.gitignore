@@ -1,0 +1,22 @@
+# Downloaded runtime binaries and generated server state are local-only.
+*.jar
+eula.txt
+server.properties
+purpur.yml
+bukkit.yml
+spigot.yml
+config/
+world/
+world_nether/
+world_the_end/
+plugins/
+logs/
+cache/
+libraries/
+versions/
+.paper-remapped/
+usercache.json
+*.json
+*.log
+*.pid
+*.lock

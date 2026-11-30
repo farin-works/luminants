@@ -11,6 +11,7 @@ import (
 
 	"github.com/farin-works/luminants/backend/internal/players"
 	"github.com/farin-works/luminants/backend/internal/sessions"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -28,6 +29,7 @@ type Challenge struct {
 type Result struct {
 	Player  players.Player   `json:"player"`
 	Session sessions.Session `json:"session"`
+	ElyUUID uuid.UUID        `json:"ely_uuid"`
 }
 type Service struct {
 	redis    redis.UniversalClient
@@ -100,5 +102,5 @@ func (s *Service) Verify(ctx context.Context, id string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Player: p, Session: token}, nil
+	return Result{Player: p, Session: token, ElyUUID: profile.ID}, nil
 }

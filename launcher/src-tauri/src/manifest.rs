@@ -187,6 +187,9 @@ mod tests {
         manifest = bundled_manifest().unwrap();
         manifest.security.asset_hosts.push("*.example.org".into());
         assert!(manifest.validate().is_err());
+        manifest = bundled_manifest().unwrap();
+        manifest.mods[0].url = "file:///tmp/untrusted.jar".into();
+        assert!(manifest.validate().is_err());
     }
 
     #[test]
