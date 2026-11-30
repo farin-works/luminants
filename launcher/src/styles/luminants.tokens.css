@@ -1,8 +1,8 @@
 /**
- * Luminants Launcher design tokens v1.0
- * Authority: DESIGN.md and original Luminants brand SVG/motion sources.
- * Import before application/component styles.
- * The palette is intentionally dark-only for the first launcher release.
+ * Luminants shared design tokens v1.1 — Launcher, future Fabric UI and web.
+ * Authority: luminants-design-kit/DESIGN.md, original brand SVG and motion.
+ * Canonical copy lives in luminants-design-kit; keep launcher copy identical.
+ * Import before application/component styles. Current theme is dark-only.
  */
 :root {
   color-scheme: dark;
@@ -25,6 +25,23 @@
   --lm-text-soft: rgb(243 245 248 / 58%);
   --lm-danger: #ff516e;
   --lm-success: #79d7af;
+
+  /* Competitive rank palette — from assets/Luminants_Rating_System.md.
+   * Tier colors are semantic status colors, NOT alternate brand accents. */
+  --lm-tier-cadet-v: #545d6c;
+  --lm-tier-cadet-iv: #687588;
+  --lm-tier-cadet-iii: #7c8ca3;
+  --lm-tier-cadet-ii: #91a4ba;
+  --lm-tier-cadet-i: #acbed1;
+  --lm-tier-debutant: #b28d70;
+  --lm-tier-aspirant: #68ad85;
+  --lm-tier-contender: #35b5b7;
+  --lm-tier-duelist: #4a96ec;
+  --lm-tier-combatant: #866cdf;
+  --lm-tier-resonant: #d96aae;
+  --lm-tier-radiant: #f2bd50;
+  /* Luminant is a computed top-player status, not a fixed Elo tier.
+   * A gold → lilac → blue effect requires a dedicated approved asset. */
 
   /* Main action: light, not neon pink */
   --lm-cta-bg: #f3f5f8;
@@ -59,7 +76,8 @@
   --lm-radius-md: 6px;
   --lm-outline-size: 2px;
 
-  /* Layout at the ~1200x750 reference size */
+  /* Launcher-only layout values at the ~1200x750 reference size.
+   * Not defaults for Minecraft HUD, web dashboards or admin tools. */
   --lm-window-min-width: 960px;
   --lm-window-min-height: 600px;
   --lm-inset-x: 38px;
@@ -91,7 +109,7 @@
   --lm-z-blocking: 50;
 }
 
-/* Small windows: preserve the CTA and hide/reflow optional items first. */
+/* Launcher-specific small-window overrides. Other surfaces define their own. */
 @media (max-width: 1100px) {
   :root {
     --lm-inset-x: 28px;
