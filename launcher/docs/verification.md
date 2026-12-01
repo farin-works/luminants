@@ -44,7 +44,7 @@ An automated test using a mocked Ely.by response cannot prove that an account or
 - [ ] Attempt to override nickname, UUID, accessToken, classpath and javaagent through user launch/JVM options; reject unsafe options.
 - [ ] Game stdout/stderr and UI must not reveal the access token, password or TOTP, including in diagnostics.
 - [ ] Inspect Windows Credential Manager and Linux Secret Service for secrets; confirm no access token in JSON, localStorage, installation plan or text logs.
-- [ ] Preserve the original `LuminantsReconnectOverlay` entrance, waiting loop and exit on success, invalid password and TOTP.
+- [ ] Preserve the original `LoadingOverlay` entrance, waiting loop and exit on success, invalid password and TOTP.
 - [ ] Verify native window behavior, file paths with spaces, app packaging and signed distribution on both operating systems.
 
 ## Important limits

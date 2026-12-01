@@ -12,14 +12,14 @@ pnpm dev
 
 ## Использование
 
-Перенесите `src/LuminantsMotion.jsx`, `src/motion.js`, `src/geometry.js` и `src/reconnect.css` в React-проект.
+Перенесите `src/LuminantsMotion.jsx`, `src/motion.js`, `src/geometry.js` и `src/loading.css` в React-проект.
 
 ```jsx
-import { LuminantsEndScreen, LuminantsLoader, LuminantsReconnectOverlay } from './LuminantsMotion.jsx';
+import { LuminantsEndScreen, LuminantsLoader, LoadingOverlay } from './LuminantsMotion.jsx';
 
 <LuminantsEndScreen />
 <LuminantsLoader size={64} />
-<LuminantsReconnectOverlay active={connectionLost} />
+<LoadingOverlay active={connectionLost} title="СОЕДИНЕНИЕ ПОТЕРЯНО" description="ВОССТАНОВЛЕНИЕ СОЕДИНЕНИЯ" />
 ```
 
 - End screen: 16:9, появление за 1.38 с, затем постоянный финальный кадр. Встречные диагональные импульсы, фиксация эмблемы, направляющие и последовательное раскрытие надписи. Для прозрачного фона: `background="transparent"`.

@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { geometry } from './geometry.js';
-import './reconnect.css';
+import './loading.css';
 import { END_DURATION, REVEAL_DURATION, LOOP_DURATION, endState, letterState, loaderState, around, envelope, phase, out } from './motion.js';
 
 const PINK = '#FF0058';
@@ -253,20 +253,44 @@ export function LuminantsLoader({ size = 96, timeMs, playing = true, className, 
   </svg>;
 }
 
-/** Controlled network overlay. The caller owns connection state and retry logic. */
-export function LuminantsReconnectOverlay({ active = true, fullscreen = true, timeMs, playing = true,
-  title = 'СОЕДИНЕНИЕ ПОТЕРЯНО', description = 'ПЕРЕПОДКЛЮЧЕНИЕ', className = '', style }) {
-  const time = useMotionTime({ timeMs, playing: active && playing, period: LOOP_DURATION, loop: true, still: 0 });
-  return <div className={`luminants-reconnect ${fullscreen ? 'luminants-reconnect--fixed' : ''} ${className}`}
-    data-active={active} aria-hidden={!active} inert={!active} style={style}>
+/** Controlled loading overlay. The caller owns status and retry logic. */
+export function LoadingOverlay({ active, fullscreen = true, timeMs, playing = true,
+  title, description, className = '', style, onExitComplete, onEnterComplete }) {
+  const root = useRef(null);
+  const callbacks = useRef({ onExitComplete, onEnterComplete });
+  callbacks.current = { onExitComplete, onEnterComplete };
+  const [visible, setVisible] = useState(active);
+  useEffect(() => {
+    if (active) setVisible(true);
+    const element = root.current;
+    if (!element || (!active && !visible)) return;
+    let cancelled = false;
+    let completed = false;
+    const finish = () => {
+      if (cancelled || completed) return;
+      completed = true;
+      if (!active) setVisible(false);
+      (active ? callbacks.current.onEnterComplete : callbacks.current.onExitComplete)?.();
+    };
+    const transition = event => {
+      if (event.target === element && event.propertyName === 'opacity') finish();
+    };
+    element.addEventListener('transitionend', transition);
+    // A missing transition event (hidden page, reduced motion) must not hang.
+    const timer = window.setTimeout(finish, !playing || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550);
+    return () => { cancelled = true; clearTimeout(timer); element.removeEventListener('transitionend', transition); };
+  }, [active, visible, playing]);
+  const time = useMotionTime({ timeMs, playing: (active || visible) && playing, period: LOOP_DURATION, loop: true, still: 0 });
+  return <div ref={root} className={`luminants-loading ${fullscreen ? 'luminants-loading--fixed' : ''} ${className}`}
+    data-active={active} data-visible={active || visible} data-reduced={!playing} aria-hidden={!active && !visible} inert={!active && !visible} style={style}>
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="-1456 -772 3200 1800" preserveAspectRatio="xMidYMid slice"
-      aria-hidden="true" className="luminants-reconnect__motion">
+      aria-hidden="true" className="luminants-loading__motion">
       <SignalArtwork s={loaderState(time)} wide/>
     </svg>
-    <div className="luminants-reconnect__telemetry" role="status" aria-live="polite" aria-atomic="true">
+    <div className="luminants-loading__telemetry" role="status" aria-live="polite" aria-atomic="true">
       <span>{title}</span><span>{description}</span>
     </div>
-    <div className="luminants-reconnect__corners" aria-hidden="true"><i/><i/><i/><i/></div>
+    <div className="luminants-loading__corners" aria-hidden="true"><i/><i/><i/><i/></div>
   </div>;
 }
 

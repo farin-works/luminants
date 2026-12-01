@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { LuminantsEndScreen, LuminantsLoader, LuminantsReconnectOverlay, END_DURATION, REVEAL_DURATION, LOOP_DURATION } from './LuminantsMotion.jsx';
+import { LuminantsEndScreen, LuminantsLoader, LoadingOverlay, END_DURATION, REVEAL_DURATION, LOOP_DURATION } from './LuminantsMotion.jsx';
 import './preview.css';
 
 function usePreview(duration, loop) {
@@ -118,7 +118,7 @@ function App() {
       <div className="panel-head"><div><span className="eyebrow">03 / NETWORK</span><h2>Reconnect overlay</h2></div><div className="tag">LIVE STATE · {seconds(LOOP_DURATION)} LOOP</div></div>
       <div className="match-stage">
         <GameBackdrop/>
-        <LuminantsReconnectOverlay active={disconnected} fullscreen={false} timeMs={reconnect.time}/>
+        <LoadingOverlay active={disconnected} fullscreen={false} timeMs={reconnect.time} title="СОЕДИНЕНИЕ ПОТЕРЯНО" description="ВОССТАНОВЛЕНИЕ СОЕДИНЕНИЯ"/>
       </div>
       <div className="connection-controls"><span className="connection-state" data-disconnected={disconnected}><i/>{disconnected?'Соединение потеряно':'Соединение установлено'}</span><button onClick={toggleConnection}>{disconnected?'Восстановить соединение':'Разорвать соединение'}</button></div>
       <Controls clock={reconnect} duration={LOOP_DURATION} title="реконнекта"/>

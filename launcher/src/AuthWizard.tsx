@@ -3,7 +3,7 @@ import { ArrowLeft, Check, ExternalLink, Globe2, LogOut, UserRound } from 'lucid
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { PanelDialog } from './SettingsPanel';
 import { isReadyState, runningInTauri, type useLauncher } from './launcher';
-import { LuminantsReconnectOverlay } from './motion/LuminantsMotion';
+import { LoadingOverlay } from './motion/LuminantsMotion';
 import { t } from './i18n';
 import './auth.css';
 
@@ -237,19 +237,16 @@ export function AuthLoadingOverlay({ isAuthenticating }: { isAuthenticating: boo
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    // Keep the modal in the top layer while the original overlay's 180ms
-    // opacity/visibility transition completes. New auth requests cancel exit.
+    // Keep the modal in the top layer until the overlay completes its exit.
     if (isAuthenticating) {
       if (!dialog.open) dialog.showModal();
       return;
     }
-    if (!dialog.open) return;
-    const timer = window.setTimeout(() => { if (dialog.open) dialog.close(); }, 210);
-    return () => window.clearTimeout(timer);
+
   }, [isAuthenticating]);
   return <dialog ref={ref} className="auth-loading-dialog" aria-label="Попытка авторизации"
     onCancel={event => event.preventDefault()}>
-    <LuminantsReconnectOverlay active={isAuthenticating} fullscreen
+    <LoadingOverlay active={isAuthenticating} fullscreen onExitComplete={() => ref.current?.close()}
       title="ПОПЫТКА АВТОРИЗАЦИИ" description="ОЖИДАНИЕ ОТВЕТА ELY.BY" />
   </dialog>;
 }
