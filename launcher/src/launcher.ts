@@ -154,6 +154,9 @@ export type DownloadProgress = Record<string, unknown> & {
   filesDone?: number;
   filesTotal?: number;
   speedBytesPerSecond?: number;
+  // Only bytes received from HTTP, unlike downloadedBytes which also counts
+  // already verified on-disk artifacts.
+  networkBytes?: number;
   speedBps?: number;
   etaSeconds?: number;
 };

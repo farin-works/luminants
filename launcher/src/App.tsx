@@ -1,16 +1,19 @@
 import { useEffect, useState, type MouseEvent } from 'react';
 import { Download, LoaderCircle, LogIn, Minus, Pause, Play, RotateCcw, ScanSearch, Settings, ShieldCheck, Square, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import bg from './assets/bg.webp';
 import logo from './assets/Luminants_logo.svg';
 import { getHomeAction, type HomeActionKind } from './home-action';
 import { t } from './i18n';
-import { accountErrorText, canEditSettings, isAuthError, launcherPhase, useLauncher } from './launcher';
+import { accountErrorText, canEditSettings, isAuthError, launcherPhase, stateKey, useLauncher } from './launcher';
 import { SettingsPanel } from './SettingsPanel';
 import { AuthLoadingOverlay, AuthWizard, countryFlag } from './AuthWizard';
 import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { progressView } from './progress-view';
 import { SocialLinks } from './social-links';
+import { CloseLauncherDialog } from './CloseLauncherDialog';
 
 const statusLabels: Partial<Record<ReturnType<typeof getHomeAction>['kind'], string>> = {
   checking: t.status.checking,
@@ -42,6 +45,7 @@ export default function App() {
   const [freshWelcome, setFreshWelcome] = useState(false);
   const [showGreeting, setShowGreeting] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
+  const [closeRequested, setCloseRequested] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const action = getHomeAction(launcher.state, launcher.initializing, launcher.pending, {
     account: launcher.account, loading: launcher.accountLoading || launcher.accountPending === 'get_account_state',
@@ -64,12 +68,16 @@ export default function App() {
   // The backend counts checked cache hits as processed bytes. Percentages
   // describe the current stage, never total network transfer progress.
   const isInstallationAction = ['pause', 'pausing', 'resume', 'installing'].includes(action.kind);
+  const isCheckingLocalFiles = action.kind === 'checking'
+    && ['installing', 'repairing', 'verifying', 'resolving'].includes(stateKey(launcher.state.status));
+  const hasProgress = isInstallationAction || isCheckingLocalFiles;
   const phase = launcherPhase(launcher.state.status);
   const showStatus = launcher.runningInTauri
     && (phase === 'busy' || phase === 'initializing' || phase === 'error'
       || phase === 'paused' || phase === 'running' || action.kind === 'checking'
       || isAccountAction || action.kind === 'checkingAccount');
-  const status = statusLabels[action.kind] ?? t.status.unavailable;
+  const status = isCheckingLocalFiles ? t.status.checkingExisting
+    : statusLabels[action.kind] ?? t.status.unavailable;
   const wallpaper = bg;
 
   useEffect(() => {
@@ -81,6 +89,28 @@ export default function App() {
     const timer = window.setTimeout(() => setShowGreeting(false), 6000);
     return () => window.clearTimeout(timer);
   }, [launcher.accountLoading, launcher.account?.status, launcher.account?.uuid, freshWelcome]);
+
+  // Native Rust also gates CloseRequested: closing via OS decorations / Alt+F4
+  // must behave exactly like the in-app X, even if the JS listener is delayed.
+  useEffect(() => {
+    if (!launcher.runningInTauri) return;
+    let mounted = true;
+    const isGameActive = ['running', 'launching', 'stopping'].includes(stateKey(launcher.state.status))
+      || ['launch_minecraft', 'stop_minecraft'].includes(launcher.pending ?? '');
+    const closeListener = getCurrentWindow().onCloseRequested(event => {
+      if (!isGameActive) return;
+      event.preventDefault();
+      if (mounted) setCloseRequested(true);
+    });
+    const nativeListener = listen('launcher-close-requested', () => {
+      if (mounted) setCloseRequested(true);
+    });
+    return () => {
+      mounted = false;
+      void closeListener.then(unlisten => unlisten());
+      void nativeListener.then(unlisten => unlisten());
+    };
+  }, [launcher.runningInTauri, launcher.state.status, launcher.pending]);
 
   const controlWindow = (command: 'minimize' | 'close') => {
     if (!launcher.runningInTauri) return;
@@ -136,8 +166,8 @@ export default function App() {
       {showStatus && (
         <div className="operation-status">
           <span className="operation-dot" aria-hidden="true" />
-          <span className="operation-status__text" role="status" aria-live="polite" key={action.kind}>{status}{isInstallationAction && launcher.state.progress && ' · ' + metrics.stage}</span>
-          {isInstallationAction && metrics.files && <span className="operation-metrics" aria-live="off">· {t.download.files}: {metrics.files}</span>}
+          <span className="operation-status__text" role="status" aria-live="polite" key={action.kind}>{status}{hasProgress && launcher.state.progress && ' · ' + metrics.stage}</span>
+          {hasProgress && metrics.files && <span className="operation-metrics" aria-live="off">· {t.download.files}: {metrics.files}</span>}
           {action.kind === 'pause' && metrics.speed && (
             <span className="operation-metrics" aria-live="off">
               · {metrics.speed}{metrics.remaining && ' · ' + t.download.remaining + ' ' + metrics.remaining}
@@ -195,6 +225,11 @@ export default function App() {
         launcher.setNotice(null);
       }} />}
       <AuthLoadingOverlay isAuthenticating={launcher.accountPending === 'login_ely'} />
+      {closeRequested && <CloseLauncherDialog onDismiss={() => {
+        setCloseRequested(false);
+        void invoke('dismiss_launcher_close').catch(() => setWindowError(t.errors.window));
+      }}
+        onConfirm={() => invoke<void>('confirm_launcher_close')} />}
 
       {message && (
         <div className="launcher-notification" role="alert">

@@ -551,6 +551,58 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
 .panel-footer__message:empty { display: none; }
 .panel-footer__message:not(:empty) { flex-basis: 100%; }
 .panel-footer__actions { display: flex; justify-content: flex-end; gap: var(--lm-space-2); }
+
+/* Closing the app while Minecraft is running is an explicit hold gesture. */
+.launcher-close-dialog {
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  margin: 0;
+  width: min(480px, calc(100% - 48px));
+  height: auto;
+  max-height: calc(100dvh - 48px);
+}
+.launcher-close-dialog__body { flex: none; }
+.launcher-close-dialog__body p { margin: 0; font-size: var(--lm-text-md); line-height: var(--lm-line-height); }
+.launcher-close-dialog__warning { margin-top: var(--lm-space-3) !important; color: var(--lm-text-dim); }
+.launcher-close-dialog__footer { display: flex; flex-direction: column; align-items: stretch; }
+.launcher-close-dialog__confirm {
+  position: relative;
+  isolation: isolate;
+  appearance: none;
+  width: 100%;
+  min-height: 54px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--lm-cta-bg);
+  border-radius: var(--lm-radius-xs);
+  padding: var(--lm-space-3) var(--lm-space-4);
+  background: var(--lm-cta-bg);
+  color: var(--lm-cta-fg);
+  font-size: var(--lm-text-md);
+  font-weight: 750;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.launcher-close-dialog__confirm:disabled { opacity: .6; cursor: default; }
+.launcher-close-dialog__hold-fill {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--lm-accent);
+  opacity: .25;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0ms linear;
+}
+.launcher-close-dialog__confirm.is-holding .launcher-close-dialog__hold-fill {
+  transform: scaleX(1);
+  transition-duration: 300ms;
+}
+.launcher-close-dialog__confirm-label { position: relative; z-index: 1; text-align: center; }
+.launcher-close-dialog__error { margin: 0; color: var(--lm-danger); font-size: var(--lm-text-sm); }
+
 .settings-section {
   min-width: 0;
   margin: 0 0 var(--lm-space-5);

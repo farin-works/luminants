@@ -14,7 +14,7 @@ export type HomeAction = { kind: HomeActionKind; command: HomeCommand | null };
 
 // Доступность запуска определяется состоянием файлов, проверенных Rust.
 export function getHomeAction(
-  state: Pick<LauncherState, 'status' | 'resumeOperation'>,
+  state: Pick<LauncherState, 'status'> & Partial<Pick<LauncherState, 'resumeOperation' | 'progress'>>,
   initializing: boolean,
   pending: string | null,
   auth?: { account: AccountView | null; loading: boolean },
@@ -33,12 +33,19 @@ export function getHomeAction(
   }
   if (pending === 'pause_download' || status === 'pausing') return { kind: 'pausing', command: null };
   if (pending === 'start_installation' || pending === 'repair_installation') {
-    return { kind: 'installing', command: null };
+    return { kind: 'checking', command: null };
   }
   if (phase === 'paused') return {
     kind: 'resume', command: state.resumeOperation === 'REPAIRING' ? 'repair_installation' : 'start_installation',
   };
-  if (['installing', 'repairing', 'downloading', 'updating', 'verifying', 'extracting', 'resolving'].includes(status)) {
+  // Existing files are hashed before any network transfer. The processed
+  // percentage includes cache hits, so never present it as a fresh download.
+  if (['installing', 'repairing'].includes(status)
+    && !(typeof state.progress?.networkBytes === 'number' && state.progress.networkBytes > 0)) {
+    return { kind: 'checking', command: null };
+  }
+  if (['verifying', 'resolving'].includes(status)) return { kind: 'checking', command: null };
+  if (['installing', 'repairing', 'downloading', 'updating', 'extracting'].includes(status)) {
     return { kind: 'pause', command: 'pause_download' };
   }
   if (pending || phase === 'busy') return { kind: 'installing', command: null };

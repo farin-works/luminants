@@ -60,7 +60,7 @@ async function waitForUi() {
     if (await evaluate("!!(document.querySelector('.launcher-screen') && document.querySelector('.primary-button'))")) return;
     await sleep(100);
   }
-  throw new Error('New home screen did not mount');
+  throw new Error('New home screen did not mount' + (exceptions.length ? ': ' + exceptions.join('; ') : ''));
 }
 
 async function inspect(width, height) {
@@ -126,7 +126,7 @@ try {
   });
   socket.addEventListener('message', event => {
     const packet = JSON.parse(event.data);
-    if (packet.method === 'Runtime.exceptionThrown') exceptions.push(packet.params?.exceptionDetails?.text || 'JS exception');
+    if (packet.method === 'Runtime.exceptionThrown') exceptions.push(packet.params?.exceptionDetails?.exception?.description || packet.params?.exceptionDetails?.text || 'JS exception');
     if (!packet.id) return;
     const item = pending.get(packet.id);
     if (!item) return;
@@ -145,7 +145,7 @@ try {
     await inspectSocials();
   }
   // Synthetic in-browser IPC checks; no game, Java or mod downloads.
-  await command('Page.addScriptToEvaluateOnNewDocument', { source: "(() => {\n  window.isTauri = true;\n  let state = { status: 'NOT_INSTALLED', error: null, progress: null, settings: { installationDir: '/tmp/luminants-game', javaPath: null, memoryMb: 4096, width: 1280, height: 720, closeOnLaunch: false, fullscreen: false, jvmArgs: [], gameArgs: [] }, installedMods: [{ id: 'fabric-api', version: '0.1', installed: true }] };\n  let erased = false;\n  const callbacks = new Map(), listeners = new Map();\n  let counter = 0;\n  window.__fixtureCalls = [];\n  window.__fixtureLinks = [];\n  window.__setFixture = (status, progress = null) => {\n    erased = false;\n    state = { ...state, status, progress };\n    listeners.get('launcher-state')?.({ payload: state });\n  };\n  window.__deleteAllFiles = () => { erased = true; };\n  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };\n  window.__TAURI_INTERNALS__ = {\n    transformCallback(callback) { const id = ++counter; callbacks.set(id, callback); return id; },\n    async invoke(command, args = {}) {\n      window.__fixtureCalls.push(command);\n      if (command === 'plugin:event|listen') { listeners.set(args.event, callbacks.get(args.handler)); return ++counter; }\n      if (command === 'plugin:event|unlisten') return null;\n      if (command === 'plugin:opener|open_url') { window.__fixtureLinks.push(args.url); return null; }\n      if (command === 'save_settings') { state = { ...state, settings: args.settings }; listeners.get('launcher-state')?.({ payload: state }); return state.settings; }\n      if (command === 'choose_installation_dir') return '/tmp/luminants-chosen';\n      if (command === 'open_installation_directory' || command === 'open_game_logs_directory') return null;\n      if (command === 'get_recent_game_log') return { text: 'stdout: smoke log\\n', truncated: false };\n      if (command === 'initialize_launcher') return state;\n      if (command === 'get_launcher_state') {\n        if (erased && state.status === 'PAUSED') state = { ...state, status: 'NOT_INSTALLED', progress: null };\n        return state;\n      }\n      if (command === 'start_installation') { state = { ...state, status: 'INSTALLING' }; return state; }\n      if (command === 'pause_download') { state = { ...state, status: 'PAUSING' }; return state; }\n      if (command === 'launch_minecraft') { state = { ...state, status: 'RUNNING' }; return state; }\n      if (command === 'stop_minecraft') { state = { ...state, status: 'READY' }; return state; }\n      throw new Error('Unexpected fixture command: ' + command);\n    },\n  };\n})()" });
+  await command('Page.addScriptToEvaluateOnNewDocument', { source: "(() => {\n  window.isTauri = true;\n  let state = { status: 'NOT_INSTALLED', error: null, progress: null, settings: { installationDir: '/tmp/luminants-game', javaPath: null, memoryMb: 4096, width: 1280, height: 720, closeOnLaunch: false, fullscreen: false, jvmArgs: [], gameArgs: [] }, installedMods: [{ id: 'fabric-api', version: '0.1', installed: true }] };\n  let erased = false;\n  const callbacks = new Map(), listeners = new Map();\n  let counter = 0;\n  window.__fixtureCalls = [];\n  window.__fixtureLinks = [];\n  window.__setFixture = (status, progress = null) => {\n    erased = false;\n    state = { ...state, status, progress };\n    listeners.get('launcher-state')?.({ payload: state });\n  };\n  window.__closeRequest = () => listeners.get('launcher-close-requested')?.({ payload: null });\n  window.__deleteAllFiles = () => { erased = true; };\n  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };\n  window.__TAURI_INTERNALS__ = {\n    metadata: { currentWindow: { label: 'main' } },\n    transformCallback(callback) { const id = ++counter; callbacks.set(id, callback); return id; },\n    async invoke(command, args = {}) {\n      window.__fixtureCalls.push(command);\n      if (command === 'plugin:event|listen') { listeners.set(args.event, callbacks.get(args.handler)); return ++counter; }\n      if (command === 'plugin:event|unlisten') return null;\n      if (command === 'plugin:opener|open_url') { window.__fixtureLinks.push(args.url); return null; }\n      if (command === 'confirm_launcher_close' || command === 'dismiss_launcher_close') return null;\n      if (command === 'save_settings') { state = { ...state, settings: args.settings }; listeners.get('launcher-state')?.({ payload: state }); return state.settings; }\n      if (command === 'choose_installation_dir') return '/tmp/luminants-chosen';\n      if (command === 'open_installation_directory' || command === 'open_game_logs_directory') return null;\n      if (command === 'get_account_state') return { status: 'AUTHENTICATED', nickname: 'Fixture', uuid: '00000000-0000-0000-0000-000000000001', countryCode: 'KG', acceptedRulesVersion: '1', acceptedPrivacyVersion: '1' };\n      if (command === 'get_recent_game_log') return { text: 'stdout: smoke log\\n', truncated: false };\n      if (command === 'initialize_launcher') return state;\n      if (command === 'get_launcher_state') {\n        if (erased && state.status === 'PAUSED') state = { ...state, status: 'NOT_INSTALLED', progress: null };\n        return state;\n      }\n      if (command === 'start_installation') { state = { ...state, status: 'INSTALLING' }; return state; }\n      if (command === 'pause_download') { state = { ...state, status: 'PAUSING' }; return state; }\n      if (command === 'launch_minecraft') { state = { ...state, status: 'RUNNING' }; return state; }\n      if (command === 'stop_minecraft') { state = { ...state, status: 'READY' }; return state; }\n      throw new Error('Unexpected fixture command: ' + command);\n    },\n  };\n})()" });
   await command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 760, deviceScaleFactor: 1, mobile: false });
   await command('Page.navigate', { url });
   await waitForUi();
@@ -158,7 +158,15 @@ try {
     'https://www.youtube.com/@MrBeast', 'https://discord.gg/mABggDeew',
   ])) throw new Error('Tauri opener links mismatch: ' + JSON.stringify(opened));
   console.log('PASS 4 external social links routed through Tauri opener');
-  await evaluate("window.__setFixture('INSTALLING', { stage: 'Minecraft / Fabric', downloadedBytes: 52428800, totalBytes: 104857600, percent: 50, completedFiles: 5, totalFiles: 10 })");
+  await evaluate("window.__setFixture('REPAIRING', { stage: 'Minecraft / Fabric', downloadedBytes: 52428800, totalBytes: 104857600, percent: 50, completedFiles: 5, totalFiles: 10, networkBytes: 0 })");
+  await sleep(100);
+  const checking = await evaluate("({ text: document.querySelector('.primary-button')?.textContent, disabled: document.querySelector('.primary-button')?.disabled, status: document.querySelector('.operation-status')?.textContent })");
+  if (!checking.text.includes('ПРОВЕРКА') || checking.text.includes('50%') || !checking.disabled ||
+      !checking.status.includes('загружаем только недостающее') || !checking.status.includes('5 / 10')) {
+    throw new Error('Cached verification looks like a redownload: ' + JSON.stringify(checking));
+  }
+  console.log('PASS local file verification is visibly separate from downloading');
+  await evaluate("window.__setFixture('REPAIRING', { stage: 'Minecraft / Fabric', downloadedBytes: 52428800, totalBytes: 104857600, percent: 50, completedFiles: 5, totalFiles: 10, networkBytes: 1024 })");
   await sleep(100);
   let button = await evaluate("({ text: document.querySelector('.primary-button')?.textContent, disabled: document.querySelector('.primary-button')?.disabled })");
   if (!button.text.includes('ПАУЗА') || !button.text.includes('50%') || !button.text.includes('50 МБ / 100 МБ') || button.disabled) {
@@ -236,6 +244,30 @@ try {
   button = await evaluate("({ text: document.querySelector('.primary-button')?.textContent.trim(), disabled: document.querySelector('.primary-button')?.disabled, called: window.__fixtureCalls.includes('launch_minecraft') })");
   if (button.text !== 'ЗАКРЫТЬ' || button.disabled || !button.called) throw new Error('Wrong running UI: ' + JSON.stringify(button));
   console.log('PASS READY directly launches through IPC');
+  await evaluate('window.__closeRequest()');
+  await sleep(90);
+  const closeDialog = await evaluate("({ open: document.querySelector('.launcher-close-dialog')?.open, text: document.querySelector('.launcher-close-dialog')?.textContent, buttons: document.querySelectorAll('.launcher-close-dialog .panel-footer button').length })");
+  if (!closeDialog.open || !closeDialog.text.includes('Minecraft ещё работает') || closeDialog.buttons !== 1) {
+    throw new Error('Running Minecraft close dialog is missing: ' + JSON.stringify(closeDialog));
+  }
+  const { data: closeImage } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  await writeFile(join(images, 'close-game-1280x760.png'), Buffer.from(closeImage, 'base64'));
+  await evaluate("document.querySelector('.launcher-close-dialog .panel-close').click()");
+  await sleep(80);
+  if (!await evaluate("window.__fixtureCalls.includes('dismiss_launcher_close') && !document.querySelector('.launcher-close-dialog')")) {
+    throw new Error('Cancelling the close dialog did not release native prompt state');
+  }
+  await evaluate('window.__closeRequest()');
+  await sleep(70);
+  await evaluate("document.querySelector('.launcher-close-dialog__confirm').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))");
+  await sleep(100);
+  await evaluate("document.querySelector('.launcher-close-dialog__confirm').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }))");
+  await sleep(320);
+  if (await evaluate("window.__fixtureCalls.includes('confirm_launcher_close')")) throw new Error('Brief press closed Minecraft');
+  await evaluate("document.querySelector('.launcher-close-dialog__confirm').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))");
+  await sleep(370);
+  if (!await evaluate("window.__fixtureCalls.includes('confirm_launcher_close')")) throw new Error('300ms hold did not invoke native close');
+  console.log('PASS native close prompt with a single 300ms hold-to-confirm button');
   if (exceptions.length) throw new Error('Browser JS exceptions: ' + exceptions.join('; '));
   console.log('PASS all home screen checks');
 } catch (error) {
