@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -101,6 +101,7 @@ struct Core {
     disable_luminants_mod: bool,
     close_requested: AtomicBool,
     close_prompt_pending: AtomicBool,
+    native_close_dialog_open: AtomicBool,
     game_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     game_process: Mutex<Option<game_process::GameProcessGuard>>,
     checkpoint_io: Mutex<Option<Instant>>,
@@ -1709,7 +1710,10 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
             let _ = stop.send(());
         }
     }
-    if s.close_on_launch && !c.close_prompt_pending.load(Ordering::SeqCst) {
+    if s.close_on_launch
+        && !c.close_prompt_pending.load(Ordering::SeqCst)
+        && !c.native_close_dialog_open.load(Ordering::SeqCst)
+    {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.hide();
         }
@@ -1795,6 +1799,27 @@ fn game_needs_close_confirmation(status: &str) -> bool {
     matches!(status, "LAUNCHING" | "RUNNING" | "STOPPING")
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CloseDisposition {
+    AlreadyClosing,
+    ConfirmGame,
+    Exit,
+}
+
+fn close_disposition(close_requested: bool, status: &str) -> CloseDisposition {
+    if close_requested {
+        CloseDisposition::AlreadyClosing
+    } else if game_needs_close_confirmation(status) {
+        CloseDisposition::ConfirmGame
+    } else {
+        CloseDisposition::Exit
+    }
+}
+
+fn shutdown_needs_game_wait(status: &str, has_game_process: bool) -> bool {
+    has_game_process || status == "LAUNCHING"
+}
+
 fn dismiss_close_prompt(close_requested: &AtomicBool, close_prompt_pending: &AtomicBool) {
     if !close_requested.load(Ordering::SeqCst) {
         close_prompt_pending.store(false, Ordering::SeqCst);
@@ -1806,22 +1831,60 @@ fn dismiss_launcher_close(c: State<'_, Shared>) {
     dismiss_close_prompt(&c.close_requested, &c.close_prompt_pending);
 }
 
+/// The in-app X uses the React confirmation dialog; no window-close event is
+/// synthesized, so the native OS close handler cannot intercept it twice.
+#[tauri::command]
+fn request_launcher_close(app: AppHandle, c: State<'_, Shared>) -> bool {
+    match close_disposition(
+        c.close_requested.load(Ordering::SeqCst),
+        &snapshot(&c).status,
+    ) {
+        CloseDisposition::AlreadyClosing => false,
+        CloseDisposition::ConfirmGame => {
+            c.close_prompt_pending.store(true, Ordering::SeqCst);
+            true
+        }
+        CloseDisposition::Exit => {
+            begin_launcher_shutdown(&app, c.inner().clone());
+            false
+        }
+    }
+}
+
 #[tauri::command]
 fn confirm_launcher_close(app: AppHandle, c: State<'_, Shared>) -> Res<()> {
+    begin_launcher_shutdown(&app, c.inner().clone());
+    Ok(())
+}
+
+fn begin_launcher_shutdown(app: &AppHandle, c: Shared) {
     if c.close_requested.swap(true, Ordering::SeqCst) {
-        return Ok(());
+        return;
     }
-    let c = c.inner().clone();
     if let Some(sender) = c.game_stop.lock().unwrap_or_else(|e| e.into_inner()).take() {
         if lock(&c).state.status == "RUNNING" {
-            update(&app, &c, "STOPPING", None);
+            update(app, &c, "STOPPING", None);
         }
         let _ = sender.send(());
     }
-    // Allow Java's shutdown hooks to finish, then force cleanup through the
-    // native Exit event if the game or a launch wrapper is still blocked.
+    // READY (or any other non-game state) must request process exit directly.
+    // Closing the last Wayland window alone does not reliably stop the event
+    // loop, which otherwise leaves a headless launcher process behind.
+    let has_game_process = c
+        .game_process
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if !shutdown_needs_game_wait(&snapshot(&c).status, has_game_process) {
+        app.exit(0);
+        return;
+    }
+    // The monitor may need 15 seconds for Java and another 10 for a launch
+    // wrapper's process group. Wait beyond both grace periods before forcing
+    // the native Exit handler to clean up a genuinely stuck child.
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        for _ in 0..160 {
+        for _ in 0..300 {
             if c.game_process
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1834,7 +1897,36 @@ fn confirm_launcher_close(app: AppHandle, c: State<'_, Shared>) -> Res<()> {
         }
         app.exit(0);
     });
-    Ok(())
+}
+
+/// OS close events must still have a usable confirmation when the webview is
+/// stalled or gone. Keep the native dialog separate from the React modal so
+/// a second Alt+F4 cannot create duplicate native dialogs.
+fn show_native_close_dialog(app: &AppHandle, c: &Shared) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if c.native_close_dialog_open.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app_for_response = app.clone();
+    let c_for_response = c.clone();
+    app.dialog()
+        .message("Minecraft ещё работает. Если закрыть лаунчер, игра тоже завершится. Несохранённый прогресс может быть потерян.")
+        .title("Закрыть Minecraft и лаунчер?")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Закрыть игру и лаунчер".into(),
+            "Остаться в игре".into(),
+        ))
+        .show(move |confirmed| {
+            if confirmed {
+                begin_launcher_shutdown(&app_for_response, c_for_response.clone());
+            }
+            c_for_response
+                .native_close_dialog_open
+                .store(false, Ordering::SeqCst);
+        });
 }
 fn copy_user_pack(source: &Path, game: &Path, managed: &[String]) -> Res<()> {
     if source.extension().and_then(|x| x.to_str()) != Some("zip")
@@ -2203,6 +2295,7 @@ fn main() {
                 disable_luminants_mod,
                 close_requested: AtomicBool::new(false),
                 close_prompt_pending: AtomicBool::new(false),
+                native_close_dialog_open: AtomicBool::new(false),
                 game_stop: Mutex::new(None),
                 game_process: Mutex::new(None),
                 checkpoint_io: Mutex::new(None),
@@ -2228,6 +2321,7 @@ fn main() {
             stop_minecraft,
             confirm_launcher_close,
             dismiss_launcher_close,
+            request_launcher_close,
             get_settings,
             save_settings,
             choose_installation_dir,
@@ -2242,35 +2336,47 @@ fn main() {
         .expect("Launcher failed")
         .run(|app, event| match event {
             tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::CloseRequested { api, .. },
                 ..
-            } => {
+            } if label == "main" => {
+                // Always consume the close event. Letting Wayland destroy the
+                // final window can leave Tauri's event loop alive with no UI.
+                // Exit through the same path as the in-app X instead.
+                api.prevent_close();
                 let c = app.state::<Shared>();
-                if !c.close_requested.load(Ordering::SeqCst)
-                    && game_needs_close_confirmation(&snapshot(&c).status)
-                {
-                    api.prevent_close();
-                    c.close_prompt_pending.store(true, Ordering::SeqCst);
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                    let _ = app.emit("launcher-close-requested", ());
+                match close_disposition(
+                    c.close_requested.load(Ordering::SeqCst),
+                    &snapshot(&c).status,
+                ) {
+                    CloseDisposition::AlreadyClosing => {}
+                    CloseDisposition::ConfirmGame => show_native_close_dialog(app, &c),
+                    CloseDisposition::Exit => begin_launcher_shutdown(app, c.inner().clone()),
                 }
             }
-            tauri::RunEvent::ExitRequested { api, code, .. } => {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "main" && app.webview_windows().is_empty() => {
+                // Recovery for an OS/compositor closing the window without
+                // delivering CloseRequested, or for a lost main webview.
                 let c = app.state::<Shared>();
-                if !c.close_requested.load(Ordering::SeqCst)
-                    && game_needs_close_confirmation(&snapshot(&c).status)
-                    && code.is_none()
-                {
-                    api.prevent_exit();
-                    c.close_prompt_pending.store(true, Ordering::SeqCst);
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
+                begin_launcher_shutdown(app, c.inner().clone());
+            }
+            tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                // An implicit exit can race a previously accepted graceful
+                // Minecraft stop. Only our explicit app.exit(0) finishes it.
+                api.prevent_exit();
+                let c = app.state::<Shared>();
+                if !c.close_requested.load(Ordering::SeqCst) {
+                    if game_needs_close_confirmation(&snapshot(&c).status)
+                        && !app.webview_windows().is_empty()
+                    {
+                        show_native_close_dialog(app, &c);
+                    } else {
+                        begin_launcher_shutdown(app, c.inner().clone());
                     }
-                    let _ = app.emit("launcher-close-requested", ());
                 }
             }
             tauri::RunEvent::Exit => {
@@ -2291,10 +2397,22 @@ mod settings_tests {
     fn active_game_requires_close_confirmation() {
         for status in ["LAUNCHING", "RUNNING", "STOPPING"] {
             assert!(game_needs_close_confirmation(status));
+            assert_eq!(
+                close_disposition(false, status),
+                CloseDisposition::ConfirmGame
+            );
         }
         for status in ["CHECKING", "READY", "PAUSED", "ERROR"] {
             assert!(!game_needs_close_confirmation(status));
+            assert_eq!(close_disposition(false, status), CloseDisposition::Exit);
         }
+        assert_eq!(
+            close_disposition(true, "RUNNING"),
+            CloseDisposition::AlreadyClosing
+        );
+        assert!(!shutdown_needs_game_wait("READY", false));
+        assert!(shutdown_needs_game_wait("RUNNING", true));
+        assert!(shutdown_needs_game_wait("LAUNCHING", false));
     }
 
     #[test]
