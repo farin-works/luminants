@@ -1,6 +1,6 @@
 # Luminants Launcher — UI specification
 
-> **Область:** только `launcher/` и его HTML-превью в `preview/`. Это дополнение к общеэкосистемному [`DESIGN.md`](DESIGN.md), а не отдельный бренд.\
+> **Область:** только `launcher/`. Это дополнение к общеэкосистемному [`DESIGN.md`](DESIGN.md), а не отдельный бренд.\
 > **Применение:** Tauri 2 + React + TypeScript + Vite, Windows и Linux.\
 > **Общие токены:** `luminants-design-kit/src/styles/luminants.tokens.css`; рабочая синхронная копия — `launcher/src/styles/luminants.tokens.css`.
 
