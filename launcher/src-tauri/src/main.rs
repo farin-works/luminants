@@ -3,6 +3,7 @@ mod auth;
 mod download;
 mod ely_agent;
 mod engine;
+mod game_process;
 mod launch_prefix;
 mod manifest;
 use manifest::{Manifest, Res};
@@ -47,6 +48,8 @@ struct Progress {
     message: String,
     percent: Option<f64>,
     downloaded_bytes: u64,
+    #[serde(default)]
+    network_bytes: u64,
     total_bytes: u64,
     completed_files: usize,
     total_files: usize,
@@ -95,7 +98,10 @@ struct Core {
     config: PathBuf,
     cancel: AtomicBool,
     busy: AtomicBool,
+    close_requested: AtomicBool,
+    close_prompt_pending: AtomicBool,
     game_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    game_process: Mutex<Option<game_process::GameProcessGuard>>,
     checkpoint_io: Mutex<Option<Instant>>,
     transfer_meter: Mutex<TransferMeter>,
 }
@@ -1142,6 +1148,7 @@ fn progress(
         message: stage.into(),
         percent: (total > 0).then(|| (100.0 * bytes as f64 / total as f64).min(100.0)),
         downloaded_bytes: bytes,
+        network_bytes,
         total_bytes: total,
         completed_files: done,
         total_files: files,
@@ -1446,7 +1453,9 @@ async fn wait_for_game_exit(
     child: &mut tokio::process::Child,
     stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> (std::io::Result<std::process::ExitStatus>, bool) {
-    tokio::select! {
+    #[cfg(unix)]
+    let group = child.id();
+    let outcome = tokio::select! {
         result = child.wait() => (result, false),
         requested = stop_rx => {
             if requested.is_ok() {
@@ -1473,7 +1482,23 @@ async fn wait_for_game_exit(
                 (child.wait().await, false)
             }
         }
+    };
+    #[cfg(unix)]
+    if outcome.1 {
+        // A wrapper can exit before its Java grandchild finishes saving a
+        // world. Give the whole group a bounded grace period after SIGTERM.
+        if let Some(group) = group {
+            let end = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < end {
+                let alive = unsafe { libc::kill(-(group as i32), 0) } == 0;
+                if !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
     }
+    outcome
 }
 
 async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
@@ -1647,11 +1672,17 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
         use std::os::windows::process::CommandExt;
         command.as_std_mut().creation_flags(0x08000000);
     }
+    if c.close_requested.load(Ordering::SeqCst) {
+        return Err("Launcher is closing".into());
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("Could not start {executable}: {e}"))?;
+    let guard = game_process::GameProcessGuard::attach(&mut child)
+        .map_err(|e| format!("Could not supervise Minecraft process: {e}"))?;
     let stdout = child.stdout.take().ok_or("Could not capture game output")?;
     let stderr = child.stderr.take().ok_or("Could not capture game errors")?;
+    *c.game_process.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
     let protected_token: Arc<str> = Arc::from(session.access_token);
     let fatal_redaction_token = protected_token.clone();
     let out = tokio::spawn(capture_game_stream(
@@ -1669,13 +1700,25 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
     *c.game_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
     update(app, c, "RUNNING", None);
-    if s.close_on_launch {
+    if c.close_requested.load(Ordering::SeqCst) {
+        if let Some(stop) = c.game_stop.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = stop.send(());
+        }
+    }
+    if s.close_on_launch && !c.close_prompt_pending.load(Ordering::SeqCst) {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.hide();
         }
     }
     let (status, stopped) = wait_for_game_exit(&mut child, &mut stop_rx).await;
     *c.game_stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // This guard owns the entire process group/job, not only the wrapper.
+    // Drop it before awaiting stdout/stderr readers: a wrapper can exit while
+    // one of its grandchildren still holds the redirected output pipes.
+    c.game_process
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let logs = out.await;
     let errors = err.await;
     let sync = log.lock().await.sync_all().await;
@@ -1742,6 +1785,52 @@ fn stop_minecraft(app: AppHandle, c: State<'_, Shared>) -> Res<LauncherState> {
     drop(signal);
     let _ = sender.send(());
     Ok(snapshot(&c))
+}
+
+fn game_needs_close_confirmation(status: &str) -> bool {
+    matches!(status, "LAUNCHING" | "RUNNING" | "STOPPING")
+}
+
+fn dismiss_close_prompt(close_requested: &AtomicBool, close_prompt_pending: &AtomicBool) {
+    if !close_requested.load(Ordering::SeqCst) {
+        close_prompt_pending.store(false, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+fn dismiss_launcher_close(c: State<'_, Shared>) {
+    dismiss_close_prompt(&c.close_requested, &c.close_prompt_pending);
+}
+
+#[tauri::command]
+fn confirm_launcher_close(app: AppHandle, c: State<'_, Shared>) -> Res<()> {
+    if c.close_requested.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let c = c.inner().clone();
+    if let Some(sender) = c.game_stop.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if lock(&c).state.status == "RUNNING" {
+            update(&app, &c, "STOPPING", None);
+        }
+        let _ = sender.send(());
+    }
+    // Allow Java's shutdown hooks to finish, then force cleanup through the
+    // native Exit event if the game or a launch wrapper is still blocked.
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..160 {
+            if c.game_process
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+                && lock(&c).state.status != "LAUNCHING"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        app.exit(0);
+    });
+    Ok(())
 }
 fn copy_user_pack(source: &Path, game: &Path, managed: &[String]) -> Res<()> {
     if source.extension().and_then(|x| x.to_str()) != Some("zip")
@@ -2043,6 +2132,15 @@ fn maybe_start_local_smoke(app: &mut tauri::App) {
     });
 }
 fn main() {
+    #[cfg(unix)]
+    if let [_, marker, group] = std::env::args().collect::<Vec<_>>().as_slice() {
+        if marker == "--luminants-internal-game-watchdog" {
+            if let Ok(group) = group.parse::<i32>() {
+                game_process::run_watchdog(group);
+            }
+            return;
+        }
+    }
     if let Err(error) = manifest::bundled_manifest() {
         eprintln!("{error}");
         std::process::exit(2);
@@ -2095,7 +2193,10 @@ fn main() {
                 config,
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
+                close_requested: AtomicBool::new(false),
+                close_prompt_pending: AtomicBool::new(false),
                 game_stop: Mutex::new(None),
+                game_process: Mutex::new(None),
                 checkpoint_io: Mutex::new(None),
                 transfer_meter: Mutex::new(TransferMeter::default()),
             }));
@@ -2117,6 +2218,8 @@ fn main() {
             cancel_download,
             launch_minecraft,
             stop_minecraft,
+            confirm_launcher_close,
+            dismiss_launcher_close,
             get_settings,
             save_settings,
             choose_installation_dir,
@@ -2129,36 +2232,88 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("Launcher failed")
-        .run(|app, event| {
-            #[cfg(debug_assertions)]
-            if std::env::var("LUMINANTS_LOCAL_SMOKE").as_deref() == Ok("1") {
-                match event {
-                    tauri::RunEvent::WindowEvent {
-                        event: tauri::WindowEvent::CloseRequested { api, .. },
-                        ..
-                    } => {
-                        eprintln!("LUMINANTS_SMOKE: window close requested");
-                        if app.state::<Shared>().busy.load(Ordering::SeqCst) {
-                            api.prevent_close();
-                        }
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } => {
+                let c = app.state::<Shared>();
+                if !c.close_requested.load(Ordering::SeqCst)
+                    && game_needs_close_confirmation(&snapshot(&c).status)
+                {
+                    api.prevent_close();
+                    c.close_prompt_pending.store(true, Ordering::SeqCst);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
                     }
-                    tauri::RunEvent::ExitRequested { api, code, .. } => {
-                        eprintln!("LUMINANTS_SMOKE: application exit requested ({code:?})");
-                        if code.is_none() && app.state::<Shared>().busy.load(Ordering::SeqCst) {
-                            api.prevent_exit();
-                        }
-                    }
-                    tauri::RunEvent::Exit => {
-                        eprintln!("LUMINANTS_SMOKE: event loop exited");
-                    }
-                    _ => {}
+                    let _ = app.emit("launcher-close-requested", ());
                 }
             }
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                let c = app.state::<Shared>();
+                if !c.close_requested.load(Ordering::SeqCst)
+                    && game_needs_close_confirmation(&snapshot(&c).status)
+                    && code.is_none()
+                {
+                    api.prevent_exit();
+                    c.close_prompt_pending.store(true, Ordering::SeqCst);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    let _ = app.emit("launcher-close-requested", ());
+                }
+            }
+            tauri::RunEvent::Exit => {
+                let c = app.state::<Shared>();
+                c.game_process
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+            }
+            _ => {}
         });
 }
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn active_game_requires_close_confirmation() {
+        for status in ["LAUNCHING", "RUNNING", "STOPPING"] {
+            assert!(game_needs_close_confirmation(status));
+        }
+        for status in ["CHECKING", "READY", "PAUSED", "ERROR"] {
+            assert!(!game_needs_close_confirmation(status));
+        }
+    }
+
+    #[test]
+    fn dismissing_close_prompt_preserves_confirmed_shutdown() {
+        let confirmed = AtomicBool::new(false);
+        let pending = AtomicBool::new(true);
+        dismiss_close_prompt(&confirmed, &pending);
+        assert!(!pending.load(Ordering::SeqCst));
+
+        pending.store(true, Ordering::SeqCst);
+        confirmed.store(true, Ordering::SeqCst);
+        dismiss_close_prompt(&confirmed, &pending);
+        assert!(pending.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn checkpoints_without_network_bytes_remain_compatible() {
+        let prior = serde_json::json!({
+            "stage": "Downloading", "message": "Downloading", "percent": 40.0,
+            "downloadedBytes": 400, "totalBytes": 1000,
+            "completedFiles": 1, "totalFiles": 2,
+            "speedBytesPerSecond": 0, "etaSeconds": null
+        });
+        let progress: Progress = serde_json::from_value(prior).unwrap();
+        assert_eq!(progress.network_bytes, 0);
+        assert_eq!(progress.downloaded_bytes, 400);
+    }
 
     #[test]
     fn captured_game_stream_keeps_separate_lines_timestamps_and_scrubs_tokens() {
@@ -2288,6 +2443,47 @@ mod settings_tests {
             .expect("close must not leave the child running");
             assert!(stopped);
             assert!(status.is_ok());
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn close_game_stops_launch_wrapper_and_its_child() {
+        tauri::async_runtime::block_on(async {
+            use std::os::unix::process::CommandExt;
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", "sleep 30 & wait"]).kill_on_drop(true);
+            command.as_std_mut().process_group(0);
+            let mut wrapper = command.spawn().unwrap();
+            let group = wrapper.id().unwrap() as i32;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            tx.send(()).unwrap();
+            let (status, stopped) = tokio::time::timeout(
+                Duration::from_secs(12),
+                wait_for_game_exit(&mut wrapper, &mut rx),
+            )
+            .await
+            .expect("wrapper and its child must stop promptly");
+            assert!(stopped);
+            assert!(status.is_ok());
+            // The group may contain a transient zombie awaiting reaping in
+            // PID 1, but must not contain a live /bin/sleep process.
+            let group_text = group.to_string();
+            let live_sleep = std::fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().to_string_lossy().parse::<i32>().ok())
+                .filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok())
+                .any(|stat| {
+                    let Some((_, rest)) = stat.rsplit_once(") ") else {
+                        return false;
+                    };
+                    let fields: Vec<_> = rest.split_whitespace().collect();
+                    fields.get(2).copied() == Some(group_text.as_str())
+                        && fields.first() != Some(&"Z")
+                });
+            assert!(!live_sleep, "game wrapper left a live child in its group");
         });
     }
 
@@ -2482,6 +2678,7 @@ mod settings_tests {
                 message: "Minecraft / Fabric".into(),
                 percent: Some(50.0),
                 downloaded_bytes: 512,
+                network_bytes: 0,
                 total_bytes: 1024,
                 completed_files: 2,
                 total_files: 4,
