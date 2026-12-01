@@ -1,5 +1,6 @@
 package org.luminants.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.dimaskama.mcef.api.MCEFApi;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
@@ -48,6 +49,23 @@ public final class LuminantsClient implements ClientModInitializer {
 
     static MCEFApi.Initialization mcefInitialization() {
         return mcefInitialization;
+    }
+
+    /**
+     * Minecraft.stop() does not remove the current Screen. Release Chromium
+     * before MCEF Modern's later CLIENT_STOPPING callback disposes CefApp.
+     * The window-close path calls stop() from the render thread. Never queue
+     * a late native teardown that might run after CefApp has been disposed.
+     */
+    public static void closeLobbyBeforeMinecraftStop(Minecraft minecraft) {
+        if (!RenderSystem.isOnRenderThread()) return;
+        if (minecraft.gui != null && minecraft.gui.screen() instanceof LuminantsScreen lobbyScreen) {
+            try {
+                lobbyScreen.removed();
+            } catch (RuntimeException ignored) {
+                // A native browser teardown failure must not prevent stop().
+            }
+        }
     }
 
     static void handleUiNavigation(String action) {

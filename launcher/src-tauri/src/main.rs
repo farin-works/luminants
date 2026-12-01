@@ -590,22 +590,11 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
         for byte in &chunk[..count] {
             if *byte == b'\n' {
                 let safe = if oversized {
-                    "[oversized game log line discarded]\n".into()
+                    "[oversized game log line discarded]".into()
                 } else {
-                    line.push(b'\n');
                     String::from_utf8_lossy(&line).into_owned()
                 };
-                let safe = redact_token(safe, &protected_token);
-                let mut file = output.lock().await;
-                file.write_all(label.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                file.write_all(safe.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                // Make completed lines visible to the diagnostics reader
-                // immediately, without an expensive fsync per line.
-                file.flush().await.map_err(|e| e.to_string())?;
+                append_captured_line(&output, label, &safe, &protected_token).await?;
                 line.clear();
                 oversized = false;
             } else if !oversized {
@@ -620,28 +609,36 @@ async fn capture_game_stream<R: AsyncRead + Unpin>(
     }
     if oversized || !line.is_empty() {
         let safe = if oversized {
-            "[oversized game log line discarded]\n".into()
+            "[oversized game log line discarded]".into()
         } else {
             String::from_utf8_lossy(&line).into_owned()
         };
-        let safe = redact_token(safe, &protected_token);
-        let mut file = output.lock().await;
-        file.write_all(label.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        file.write_all(safe.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        file.flush().await.map_err(|e| e.to_string())?;
+        append_captured_line(&output, label, &safe, &protected_token).await?;
     }
     Ok(())
 }
+
+async fn append_captured_line(
+    output: &Arc<tokio::sync::Mutex<tokio::fs::File>>,
+    stream: &str,
+    text: &str,
+    token: &str,
+) -> Res<()> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "System clock is before Unix epoch")?
+        .as_millis();
+    let safe = redact_token(text.to_owned(), token);
+    let mut file = output.lock().await;
+    // A single write under the lock keeps stdout and stderr records intact;
+    // timestamps are captured on receipt, even for ordinary non-Log4j lines.
+    file.write_all(format!("{stream}[at={timestamp}] {safe}\n").as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    file.flush().await.map_err(|e| e.to_string())
+}
 fn redact_token(line: String, token: &str) -> String {
-    if token.is_empty() {
-        line
-    } else {
-        line.replace(token, "[ELY_TOKEN_REDACTED]")
-    }
+    engine::redact_game_output(&line, token)
 }
 
 // HotSpot writes -XX:ErrorFile itself on SIGSEGV, before the launcher can
@@ -2162,6 +2159,33 @@ fn main() {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn captured_game_stream_keeps_separate_lines_timestamps_and_scrubs_tokens() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("test.log");
+        tauri::async_runtime::block_on(async {
+            let file = tokio::fs::File::create(&path).await.unwrap();
+            let shared = Arc::new(tokio::sync::Mutex::new(file));
+            let (mut writer, reader) = tokio::io::duplex(512);
+            writer
+                .write_all(b"<log4j:Event level=\"INFO\">\n<log4j:Message><![CDATA[ready]]></log4j:Message>\n--accessToken private-test-token\n")
+                .await
+                .unwrap();
+            drop(writer);
+            capture_game_stream(reader, shared, "stdout: ", Arc::from("private-test-token"))
+                .await
+                .unwrap();
+        });
+        let data = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<_> = data.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|line| line.starts_with("stdout: [at=")));
+        assert!(lines[0].ends_with("<log4j:Event level=\"INFO\">"));
+        assert!(lines[1].ends_with("<log4j:Message><![CDATA[ready]]></log4j:Message>"));
+        assert!(lines[2].contains("[ELY_TOKEN_REDACTED]"));
+        assert!(!data.contains("private-test-token"));
+    }
 
     #[test]
     fn game_log_is_cleared_on_every_launch_and_legacy_log_removed() {

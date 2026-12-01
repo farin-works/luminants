@@ -29,6 +29,7 @@ public final class LuminantsScreen extends Screen {
     private final LobbyRuntime runtime;
     private LocalUiServer localUi;
     private MCEFBrowser browser;
+    private boolean browserInitializationPending;
     private String initializationError;
     private boolean disposed;
 
@@ -53,19 +54,31 @@ public final class LuminantsScreen extends Screen {
             browser.setFocus(true);
             return;
         }
+        if (browserInitializationPending) return;
+        browserInitializationPending = true;
         // Completion is posted back to the Minecraft render thread.
         MCEFApi.getInstanceFuture().whenComplete((api, error) ->
                 Minecraft.getInstance().execute(() -> {
-                    if (disposed || Minecraft.getInstance().gui.screen() != this) return;
+                    browserInitializationPending = false;
+                    if (disposed || Minecraft.getInstance().gui.screen() != this || localUi == null) return;
                     if (error != null || api == null) {
                         initializationError = "Не удалось запустить Chromium (MCEF Modern).";
                         return;
                     }
+                    MCEFBrowser created = null;
                     try {
-                        browser = api.createBrowser(localUi.url(), false);
-                        browser.resize(physicalWidth(), physicalHeight());
-                        browser.setFocus(true);
+                        created = api.createBrowser(localUi.url(), false);
+                        created.resize(physicalWidth(), physicalHeight());
+                        created.setFocus(true);
+                        browser = created;
                     } catch (RuntimeException failed) {
+                        if (created != null) {
+                            try {
+                                created.close();
+                            } catch (RuntimeException ignored) {
+                                // Report the initialization failure even if cleanup fails.
+                            }
+                        }
                         initializationError = "Встроенный браузер недоступен.";
                     }
                 })
@@ -126,14 +139,16 @@ public final class LuminantsScreen extends Screen {
 
     @Override
     public void removed() {
+        if (disposed) return;
         disposed = true;
-        if (browser != null) {
-            browser.close();
-            browser = null;
-        }
-        if (localUi != null) {
-            localUi.close();
-            localUi = null;
+        MCEFBrowser closingBrowser = browser;
+        browser = null;
+        LocalUiServer closingUi = localUi;
+        localUi = null;
+        try {
+            if (closingBrowser != null) closingBrowser.close();
+        } finally {
+            if (closingUi != null) closingUi.close();
         }
     }
 

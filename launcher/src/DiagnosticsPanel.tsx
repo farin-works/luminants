@@ -1,12 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, Check, ClipboardCopy, Copy, LoaderCircle, Wrench } from 'lucide-react';
-import { emptyGameLog, isNearLogBottom, parseRecentGameLog } from './diagnostics';
+import { emptyGameLog, formatGameLogEntry, formatGameLogTime, isNearLogBottom, parseGameLogEntries, parseRecentGameLog, type GameLogLevel, type GameLogStream } from './diagnostics';
 import { t } from './i18n';
 import { launcherPhase, stateKey, type useLauncher } from './launcher';
 import { PanelDialog } from './SettingsPanel';
 
 type Launcher = ReturnType<typeof useLauncher>;
+const MAX_VISIBLE_LOG_ENTRIES = 1200;
+
+type StreamFilter = 'all' | Exclude<GameLogStream, 'unknown'>;
+type LevelFilter = 'all' | 'warnings' | 'errors';
+
+function matchesLevel(level: GameLogLevel, filter: LevelFilter): boolean {
+  return filter === 'all' || (filter === 'warnings' && ['warn', 'error', 'fatal'].includes(level))
+    || (filter === 'errors' && ['error', 'fatal'].includes(level));
+}
 
 async function copyToClipboard(text: string): Promise<void> {
   try {
@@ -43,14 +52,23 @@ export function DiagnosticsPanel({ launcher, onClose }: { launcher: Launcher; on
   const [copyError, setCopyError] = useState<string | null>(null);
   const [repairError, setRepairError] = useState<string | null>(null);
   const [selected, setSelected] = useState('');
+  const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [following, setFollowing] = useState(true);
   const [copied, setCopied] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLPreElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
   const copyTimer = useRef<number | null>(null);
   const { state, connected, pending, utilityPending } = launcher;
   const phase = launcherPhase(state.status);
   const busy = pending !== null || utilityPending !== null;
+  const entries = useMemo(() => parseGameLogEntries(log.text), [log.text]);
+  const filtered = useMemo(() => entries.filter(entry =>
+    (streamFilter === 'all' || entry.stream === streamFilter) && matchesLevel(entry.level, levelFilter)),
+  [entries, streamFilter, levelFilter]);
+  const visible = useMemo(() => filtered.slice(-MAX_VISIBLE_LOG_ENTRIES), [filtered]);
+  const visibleText = useMemo(() => visible.map(formatGameLogEntry).join('\n'), [visible]);
+  const omittedCount = filtered.length - visible.length;
   const canRepair = connected && !busy && (phase === 'ready' || (phase === 'error'
     && !['connection_error', 'manifest_error'].includes(stateKey(state.status))));
 
@@ -101,7 +119,7 @@ export function DiagnosticsPanel({ launcher, onClose }: { launcher: Launcher; on
 
   useLayoutEffect(() => {
     if (following && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [log.text, following]);
+  }, [visible, following]);
 
   const toBottom = useCallback(() => {
     setFollowing(true);
@@ -152,13 +170,25 @@ export function DiagnosticsPanel({ launcher, onClose }: { launcher: Launcher; on
           </div>
         </div>
         <div className="diagnostics-controls">
+          <select className="diagnostics-filter" aria-label={t.panel.logStream} title={t.panel.logStream}
+            value={streamFilter} onChange={event => setStreamFilter(event.target.value as StreamFilter)}>
+            <option value="all">{t.panel.streamAll}</option>
+            <option value="stdout">stdout</option>
+            <option value="stderr">stderr</option>
+          </select>
+          <select className="diagnostics-filter" aria-label={t.panel.logLevel} title={t.panel.logLevel}
+            value={levelFilter} onChange={event => setLevelFilter(event.target.value as LevelFilter)}>
+            <option value="all">{t.panel.levelAll}</option>
+            <option value="warnings">{t.panel.levelWarnings}</option>
+            <option value="errors">{t.panel.levelErrors}</option>
+          </select>
           <button type="button" className="panel-button diagnostics-tool" title={t.panel.copySelected}
             disabled={!selected} onClick={() => void copy(selected, 'selection')}>
             {copied === 'selection' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
             <span>{copied === 'selection' ? t.panel.copied : t.panel.copySelected}</span>
           </button>
           <button type="button" className="panel-button diagnostics-tool" title={t.panel.copyLogs}
-            disabled={!log.text} onClick={() => void copy(log.text, 'all')}>
+            disabled={!visibleText} onClick={() => void copy(visibleText, 'all')}>
             {copied === 'all' ? <Check size={16} aria-hidden="true" /> : <ClipboardCopy size={16} aria-hidden="true" />}
             <span>{copied === 'all' ? t.panel.copied : t.panel.copyLogs}</span>
           </button>
@@ -170,18 +200,25 @@ export function DiagnosticsPanel({ launcher, onClose }: { launcher: Launcher; on
             const element = event.currentTarget;
             setFollowing(isNearLogBottom(element.scrollTop, element.clientHeight, element.scrollHeight));
           }}>
-          {log.text ? <pre ref={textRef}>{log.text}</pre> : <div className="diagnostics-console__empty">
+          {visible.length ? <div className="diagnostics-console__lines" ref={textRef} role="log" aria-live="off">
+            {visible.map((entry, index) => <div key={`${index}-${entry.timestamp ?? ''}-${entry.stream}`} className={`diagnostics-line diagnostics-line--${entry.level}`}>
+              <time className="diagnostics-line__time" dateTime={entry.timestamp === null ? undefined : new Date(entry.timestamp).toISOString()}>{formatGameLogTime(entry.timestamp)}</time>
+              <span className={`diagnostics-line__stream diagnostics-line__stream--${entry.stream}`}>{entry.stream === 'stdout' ? 'OUT' : entry.stream === 'stderr' ? 'ERR' : '—'}</span>
+              <span className="diagnostics-line__level">{entry.level === 'unknown' ? '—' : entry.level.toUpperCase()}</span>
+              <span className="diagnostics-line__message">{entry.logger && <span className="diagnostics-line__logger">[{entry.logger}] </span>}{entry.message}</span>
+            </div>)}
+          </div> : <div className="diagnostics-console__empty">
             {!loaded ? <><LoaderCircle size={18} className="primary-icon--busy" aria-hidden="true" />{t.panel.logsLoading}</>
-              : t.panel.logsEmpty}
+              : log.text ? t.panel.logsFilteredEmpty : t.panel.logsEmpty}
           </div>}
         </div>
-        {!following && log.text && <button type="button" className="diagnostics-to-bottom" onClick={toBottom}>
+        {!following && visible.length > 0 && <button type="button" className="diagnostics-to-bottom" onClick={toBottom}>
           <ArrowDownToLine size={17} aria-hidden="true" />{t.panel.scrollBottom}
         </button>}
       </div>
       <div className="diagnostics-meta" aria-live="polite">
-        <span>{log.truncated ? t.panel.logsTruncated : t.panel.logsHint}</span>
-        <span>{following && log.text && t.panel.logsFollow}</span>
+        <span>{omittedCount > 0 ? `${t.panel.logsVisibleLimit}: ${omittedCount}` : log.truncated ? t.panel.logsTruncated : t.panel.logsHint}</span>
+        <span>{following && visible.length > 0 && t.panel.logsFollow}</span>
       </div>
       {logError && <p className="panel-error diagnostics-error" role="alert">{logError}</p>}
       {copyError && <p className="panel-error diagnostics-error" role="alert">{copyError}</p>}

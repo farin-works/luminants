@@ -10,6 +10,102 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+// Minecraft and third-party mods may echo either the launch credential or
+// another credential with a recognizable field name. Scrub before writing the
+// diagnostic file: hiding it in React alone would leave a secret on disk.
+pub(crate) fn redact_game_output(line: &str, protected_token: &str) -> String {
+    let mut safe = if protected_token.is_empty() {
+        line.to_owned()
+    } else {
+        line.replace(protected_token, "[ELY_TOKEN_REDACTED]")
+    };
+    for (label, allows_space) in [
+        ("--accessToken", true),
+        ("--clientToken", true),
+        ("access_token", false),
+        ("refresh_token", false),
+        ("accessToken", false),
+        ("clientToken", false),
+        ("password", false),
+    ] {
+        safe = redact_named_log_value(&safe, label, allows_space);
+    }
+    safe = redact_named_log_value(&safe, "Bearer", true);
+    safe
+}
+
+fn redact_named_log_value(line: &str, key: &str, allows_space: bool) -> String {
+    let lower = line.to_ascii_lowercase();
+    let needle = key.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut result = String::with_capacity(line.len());
+    let mut cursor = 0;
+    while let Some(relative) = lower[cursor..].find(&needle) {
+        let start = cursor + relative;
+        let after_key = start + needle.len();
+        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+            result.push_str(&line[cursor..after_key]);
+            cursor = after_key;
+            continue;
+        }
+        let mut separator = after_key;
+        if bytes.get(separator) == Some(&b'"') || bytes.get(separator) == Some(&b'\'') {
+            separator += 1; // JSON key closing quote
+        }
+        while bytes.get(separator).is_some_and(u8::is_ascii_whitespace) {
+            separator += 1;
+        }
+        let has_delimiter = matches!(bytes.get(separator), Some(b':' | b'='));
+        if has_delimiter {
+            separator += 1;
+        } else if !allows_space || separator == after_key {
+            result.push_str(&line[cursor..after_key]);
+            cursor = after_key;
+            continue;
+        }
+        while bytes.get(separator).is_some_and(u8::is_ascii_whitespace) {
+            separator += 1;
+        }
+        let quote = match bytes.get(separator) {
+            Some(b'"' | b'\'') => {
+                let quote = bytes[separator];
+                separator += 1;
+                Some(quote)
+            }
+            _ => None,
+        };
+        let value_start = separator;
+        // The exact launch token is scrubbed first; keep its established
+        // marker instead of treating the marker as another credential.
+        const KNOWN_MARKER: &str = "[ELY_TOKEN_REDACTED]";
+        if line[value_start..].starts_with(KNOWN_MARKER) {
+            result.push_str(&line[cursor..value_start + KNOWN_MARKER.len()]);
+            cursor = value_start + KNOWN_MARKER.len();
+            continue;
+        }
+        while let Some(byte) = bytes.get(separator) {
+            if quote == Some(*byte)
+                || (quote.is_none()
+                    && (byte.is_ascii_whitespace()
+                        || matches!(byte, b',' | b'}' | b'<' | b'"' | b'\'')))
+            {
+                break;
+            }
+            separator += 1;
+        }
+        if separator == value_start {
+            result.push_str(&line[cursor..after_key]);
+            cursor = after_key;
+            continue;
+        }
+        result.push_str(&line[cursor..value_start]);
+        result.push_str("[REDACTED]");
+        cursor = separator;
+    }
+    result.push_str(&line[cursor..]);
+    result
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Artifact {
     pub path: String,
@@ -2065,5 +2161,24 @@ mod tests {
         assert!(!allowed(
             &serde_json::json!({"rules":[{"action":"allow","features":{"is_demo_user":true}}]})
         ));
+    }
+
+    #[test]
+    fn game_diagnostics_hide_known_and_named_credentials_without_dropping_normal_output() {
+        let input = "[INFO] --accessToken secret-42 access_token=other-token Authorization: Bearer another-token password=hidden text=ready";
+        let safe = redact_game_output(input, "secret-42");
+        for secret in ["secret-42", "other-token", "another-token", "hidden"] {
+            assert!(!safe.contains(secret), "secret leaked in diagnostic output");
+        }
+        assert!(safe.contains("[INFO]"));
+        assert!(safe.contains("text=ready"));
+        assert_eq!(
+            redact_game_output("ordinary game log", ""),
+            "ordinary game log"
+        );
+        assert_eq!(
+            redact_game_output("{\"refresh_token\":\"private\"}", ""),
+            "{\"refresh_token\":\"[REDACTED]\"}"
+        );
     }
 }
