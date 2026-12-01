@@ -5,7 +5,7 @@ This file applies to the **whole repository**. Read a nearer `AGENTS.md` when pr
 ## 1. Read before editing
 
 1. Inspect `README.md` and the relevant component README before proposing changes.
-2. Identify **which product surface** the task touches (`launcher/`, `fabric_mod/`, `backend/`, `server/`, `luminants-design-kit/`, `temps/`, `preview/`, or a future module).
+2. Identify **which product surface** the task touches (`launcher/`, `fabric_mod/`, `backend/`, `server/`, `luminants-design-kit/`, `temps/`, or a future module).
 3. For any UI, read `luminants-design-kit/DESIGN.md` and `luminants-design-kit/src/styles/luminants.tokens.css`. For launcher UI, also read `luminants-design-kit/LAUNCHER.md`.
 4. Use existing architecture and code first. Do not treat historical prompts (`assets/launcher.md`) or HTML previews as proof of shipped functionality.
 5. Check `git status` and preserve changes already made by the user.
@@ -20,7 +20,7 @@ Skills are instructions, **not an automatic plugin runtime**. Before implementin
 | `launcher/**` | `launcher/.agents/skills/<skill>/SKILL.md` | Tauri/Rust: `tauri`, `tauri-security`, `tauri-ipc`; React: `react-vite`, `vercel-react-best-practices`; UI: `design-system`, `frontend-design`, `motion` |
 | `fabric_mod/**` | `fabric_mod/.agents/skills/<skill>/SKILL.md` | Minecraft/Fabric: `fabric`, `minecraft-modding`; UI: `frontend-design`, `vercel-react-best-practices`; read only the relevant available skills |
 | `luminants-design-kit/**` | Shared design specs + relevant skills in `launcher/.agents/skills/` | `design-system`, `brand`, `ui-styling`; preserve ecosystem-wide consistency |
-| `temps/**`, `preview/**` | Relevant React/design/motion skills in `launcher/.agents/skills/` | Select only the skills actually relevant to the task |
+| `temps/**` | Relevant React/design/motion skills in `launcher/.agents/skills/` | Select only the skills actually relevant to the task |
 | New area | Its own installed `.agents/skills/` if any; otherwise relevant existing catalogue | Choose skills by technology, verify file paths, and document new conventions |
 
 **Routing rules:**
@@ -77,6 +77,6 @@ This policy applies in particular to `launcher/**`, `fabric_mod/**` and any new 
 - **Launcher:** from `launcher/`, run relevant `pnpm test`, `pnpm build`; for Rust changes use `cargo test --manifest-path src-tauri/Cargo.toml --locked` when available.
 - **Fabric/UI:** from `fabric_mod/`, run relevant `pnpm --dir ui test`, `pnpm --dir ui build`, and Java/Gradle tests and packaging with a verified JDK 25 for compilation. To verify shipped changes, compare the bundled JAR, manifest hash/revision, rebuilt Launcher, and actual managed game installation.
 - **Backend:** from `backend/`, run `go test ./...`, `go test -race ./...`, `go vet ./...` (integration tests need a separate development PostgreSQL/Redis).
-- **Design/preview:** check changed token references, compare canonical and launcher CSS, and run `preview/test-browser.mjs` only if the browser prerequisites are present.
+- **Design:** check changed token references and compare canonical and launcher CSS; validate relevant UI in the actual application.
 - Check `git diff --check`; report commands actually executed and any untested/blocked integration. Don't claim a real Ely.by login or Minecraft match was tested unless it was.
 - Keep changes scoped to the request. Avoid unrelated dependency upgrades and destructive commands.

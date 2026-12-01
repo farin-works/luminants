@@ -32,6 +32,7 @@ launcher/.qa/
 
 # Temporary local live-test screenshots (may contain desktop/chat content)
 .tmp/
+preview/
 
 # Legacy video was replaced by VP9/WebM; never re-add the MP4 master.
 assets/lobby_bg.mp4

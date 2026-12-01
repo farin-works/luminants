@@ -12,7 +12,6 @@
 | [`backend/`](backend/) | Go MVP: HTTP API, Ely.by-проверка сессии, PostgreSQL, Redis, WebSocket, матчмейкинг, рейтинги, история, контракты игровых серверов. |
 | [`luminants-design-kit/`](luminants-design-kit/) | Общие брендовые правила, цветовые и motion-токены для **всех** интерфейсов проекта; отдельная спецификация лаунчера. |
 | [`temps/`](temps/) | Исходные React/SVG-анимации `LuminantsLoader`, `LoadingOverlay`, `LuminantsEndScreen`, тесты и референсы. |
-| [`preview/`](preview/) | Изолированное браузерное HTML-превью лаунчера; не production UI или игровой клиент. |
 | [`assets/`](assets/) | Логотип, арт, проектные документы и [рейтинговая система](assets/Luminants_Rating_System.md). |
 
 **Пока отсутствуют:** production Fabric Mod, Purpur Plugin и сквозная проверка реального PvP-матча. Их будущие контракты описаны в backend, но наличие API не означает готовую игровую интеграцию.
