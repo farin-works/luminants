@@ -40,6 +40,29 @@ Skills are instructions, **not an automatic plugin runtime**. Before implementin
 - Ely.by identity is **not** Minecraft license verification. Never describe WebSocket or a client mod list as proof of a trustworthy, unmodified game client.
 - Never commit access tokens, passwords, `.env` files, account data, or private keys. Do not loosen existing auth/integrity rules as a shortcut to passing tests.
 
+## 3a. Mandatory Minecraft/Java runtime provenance (Linux development host)
+
+When implementing, debugging, packaging, or **live-testing Minecraft, Fabric, MCEF, authlib-injector, Java game startup, or a launcher-to-game integration**, use **only the Minecraft installation managed by Luminants Launcher** as the source of game/runtime files.
+
+**Authoritative local installation root (on the development machine):**
+
+```text
+/home/arkfarin/.local/share/cc.luminants.launcher/game/
+```
+
+- Minecraft version files, libraries, assets, mods, and installation metadata must come from this Luminants-managed game directory and its verified launcher installation pipeline. The Minecraft `versions/` and `runtime/` directories are under this root.
+- To **run Minecraft**, use the launcher's managed runtime when available: `/home/arkfarin/.local/share/cc.luminants.launcher/game/runtime/java25/bin/java`. For a real end-to-end check, launch Minecraft **through Luminants Launcher**, preserving its validated arguments, Ely.by session, `-javaagent`, and managed mod set. Do not substitute a hand-made vanilla/Gradle launch for this test.
+- **Never use PrismLauncher** for any part of the workflow: do not read, probe, search for, copy from, symlink into, launch, or use Minecraft versions, instances, mods, libraries, assets, caches, or Java runtimes from PrismLauncher. Do not use another installed Minecraft client/profile as a fallback.
+- When the managed game installation or Java runtime is missing, report the blocker and use the Luminants launcher's existing install/repair process. Do not silently fall back to PrismLauncher, `~/.minecraft`, system game caches, or a different profile.
+- **Build-time exception:** the managed Java 25 runtime may be a JRE **without `javac`**. Compiling Fabric/Gradle Java sources may use a separately installed, verified **JDK 25 as a compiler/toolchain only**, but never as a replacement game installation or substitute for the Luminants-managed **runtime in live Minecraft tests**. Respect the repository's Gradle toolchain and packaging flow.
+- Do not mutate or delete files in the managed installation manually, including hashes or pinned mods; use the launcher's verified repair/package/manifest workflow for changes.
+- Before declaring a Java/Fabric fix validated, record which game directory, runtime executable, launcher build, embedded Fabric JAR and asset/video version were **actually used**. An isolated UI preview, Gradle unit test, or stale launcher binary is not evidence that the real launcher->Minecraft path works.
+- This path is a **development-host convention**, not a path to hard-code into distributed client binaries. Other operating systems must use paths resolved by Luminants Launcher.
+
+This policy applies in particular to `launcher/**`, `fabric_mod/**` and any new game/client integration code. It supplements scoped `AGENTS.md` files.
+
+---
+
 ## 4. Creating new modules, screens, or Skills
 
 - For a new UI screen: **reuse existing tokens and motion**, define real loading/error/empty/reconnect states, update `DESIGN.md` when introducing a shared component; add a separate surface-specific document only if it has meaningfully different layout needs.
