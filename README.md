@@ -11,7 +11,7 @@
 | [`launcher/`](launcher/) | Десктопный лаунчер (Tauri 2, Rust, React, TypeScript) для Windows и Linux; установка Minecraft, проверка файлов, вход через Ely.by, запуск игры. |
 | [`backend/`](backend/) | Go MVP: HTTP API, Ely.by-проверка сессии, PostgreSQL, Redis, WebSocket, матчмейкинг, рейтинги, история, контракты игровых серверов. |
 | [`luminants-design-kit/`](luminants-design-kit/) | Общие брендовые правила, цветовые и motion-токены для **всех** интерфейсов проекта; отдельная спецификация лаунчера. |
-| [`temps/`](temps/) | Исходные React/SVG-анимации `LuminantsLoader`, `LuminantsReconnectOverlay`, `LuminantsEndScreen`, тесты и референсы. |
+| [`temps/`](temps/) | Исходные React/SVG-анимации `LuminantsLoader`, `LoadingOverlay`, `LuminantsEndScreen`, тесты и референсы. |
 | [`preview/`](preview/) | Изолированное браузерное HTML-превью лаунчера; не production UI или игровой клиент. |
 | [`assets/`](assets/) | Логотип, арт, проектные документы и [рейтинговая система](assets/Luminants_Rating_System.md). |
 

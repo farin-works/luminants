@@ -217,7 +217,7 @@ Luminants Launcher принадлежит экосистеме Luminants.
 - `LuminantsMotion.jsx`
 - `motion.js`
 - `geometry.js`
-- `reconnect.css`
+- `loading.css`
 - `preview.css`
 - `main.jsx`
 - `index.js`
@@ -230,7 +230,7 @@ Luminants Launcher принадлежит экосистеме Luminants.
 
 Фирменная анимация загрузки. Используй при инициализации и длительных операциях.
 
-**LuminantsReconnectOverlay**
+**LoadingOverlay**
 
 Полноэкранная анимация восстановления соединения. Используй при временных сетевых ошибках, когда приложение ожидает повторного подключения.
 
