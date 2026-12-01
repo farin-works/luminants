@@ -42,7 +42,6 @@ final class LocalUiServer implements AutoCloseable {
             Map.entry(".woff2", "font/woff2"),
             Map.entry(".m4a", "audio/mp4"),
             Map.entry(".mp3", "audio/mpeg"),
-            Map.entry(".mp4", "video/mp4"),
             Map.entry(".webm", "video/webm")
     );
     private static final String RESOURCE_ROOT = "assets/luminants/web/";
@@ -162,8 +161,8 @@ final class LocalUiServer implements AutoCloseable {
                 reply(exchange, 404, "text/plain", new byte[0]);
                 return;
             }
-            if (path.equals("/media/lobby_bg.mp4") || path.equals("/media/lobby_bg.webm")) {
-                serveVideo(exchange, path, method);
+            if (path.equals("/media/lobby_bg.webm")) {
+                serveVideo(exchange, method);
                 return;
             }
             byte[] bytes;
@@ -276,14 +275,14 @@ final class LocalUiServer implements AutoCloseable {
 
     // Stream directly from the packaged resource. Do not allocate the entire
     // video on every Chromium seek / range request.
-    private static void serveVideo(HttpExchange exchange, String path, String method) throws IOException {
-        var url = LocalUiServer.class.getClassLoader().getResource(RESOURCE_ROOT + path.substring(1));
+    private static void serveVideo(HttpExchange exchange, String method) throws IOException {
+        var url = LocalUiServer.class.getClassLoader().getResource(RESOURCE_ROOT + "media/lobby_bg.webm");
         if (url == null) { reply(exchange, 404, "text/plain", new byte[0]); return; }
         var connection = url.openConnection();
         long length = connection.getContentLengthLong();
         if (length <= 0) { reply(exchange, 500, "text/plain", new byte[0]); return; }
         var headers = exchange.getResponseHeaders();
-        headers.set("Content-Type", path.endsWith(".mp4") ? "video/mp4" : "video/webm");
+        headers.set("Content-Type", "video/webm");
         headers.set("Accept-Ranges", "bytes");
         long first = 0, last = length - 1;
         String range = exchange.getRequestHeaders().getFirst("Range");

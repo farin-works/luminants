@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": "luminants-26.2-010",
-  "revisionNumber": 10,
+  "revision": "luminants-26.2-011",
+  "revisionNumber": 11,
   "channel": "stable",
   "minLauncherVersion": "0.1.0",
   "minecraft": {
@@ -71,8 +71,8 @@
       "id": "luminants",
       "version": "0.1.0",
       "url": "bundled:luminants",
-      "sha512": "654d7b2cbf92cd7d90f5455030e7d3a698ae6ab94af3cfcfda2d08130c323310eea01cc1ea98296c267ba8745e07b710eddc04b5deccfe3105bf7de600a4d2e7",
-      "size": 55649251
+      "sha512": "15d845db91a6f3b5cea8632e007a4213894f11f88b44a11f3470d3aaa55d297db86ce4ca9be5406deed57349c100c8c310c78c160d7d9e2360ee408f13c2d3e5",
+      "size": 10375536
     }
   ],
   "resourcePacks": {

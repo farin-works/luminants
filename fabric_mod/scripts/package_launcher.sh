@@ -11,7 +11,9 @@ if [ -z "$(printenv JAVA_HOME 2>/dev/null || true)" ]; then
 fi
 
 pnpm --dir ui install --frozen-lockfile
-./gradlew build
+# Copy-based Gradle resource outputs can retain media removed from source sets.
+# A clean rebuild guarantees legacy MP4 files never get bundled again.
+./gradlew clean build
 
 version="$(sed -n 's/^mod_version=//p' gradle.properties)"
 if [ -z "$version" ]; then
@@ -29,6 +31,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import zipfile
 
 jar = Path(sys.argv[1])
 manifest_path = Path(sys.argv[2])
@@ -37,6 +40,13 @@ first_party = [item for item in manifest["mods"] if item["id"] == "luminants"]
 if len(first_party) != 1 or first_party[0]["url"] != "bundled:luminants":
     raise SystemExit("Manifest is missing the unique first-party bundled JAR pin")
 data = jar.read_bytes()
+with zipfile.ZipFile(jar) as packaged:
+    names = set(packaged.namelist())
+    media = 'assets/luminants/web/media/'
+    if media + 'lobby_bg.webm' not in names:
+        raise SystemExit('Fabric JAR is missing the optimized WebM video')
+    if media + 'lobby_bg.mp4' in names:
+        raise SystemExit('Fabric JAR still contains the removed MP4 video')
 new_digest = hashlib.sha512(data).hexdigest()
 if first_party[0]["sha512"] != new_digest:
     manifest["revisionNumber"] += 1
