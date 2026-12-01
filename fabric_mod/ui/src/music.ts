@@ -1,5 +1,6 @@
-import {useEffect} from 'react';
+import {useEffect,useRef} from 'react';
 import type {RawState} from './bridge';
+import {hasVerifiedLobby} from './startup';
 const clamp=(n:number|undefined)=>Number.isFinite(n)?Math.max(0,Math.min(1,n!)):0;
 let audio:HTMLAudioElement|undefined;
 let target=0,eligible=false,frame=0,attempting=false,epoch=0;
@@ -24,7 +25,13 @@ function update(allowed:boolean,volume:number){
 }
 function stop(){eligible=false;target=0;epoch++;cancelAnimationFrame(frame);if(audio){audio.pause();audio.volume=0;}}
 export function useLobbyMusic(state:RawState,failed:boolean,preview:boolean){
- const allowed=!preview&&!failed&&state.phase==='ready'&&state.authenticated===true&&state.backendAvailable===true&&state.settings?.musicEnabled===true;
+ const wasVerified=useRef(false);
+ const verified=hasVerifiedLobby(state);
+ if(verified)wasVerified.current=true;
+ if(failed||state.phase==='error')wasVerified.current=false;
+ // A transient WebSocket reconnect must not restart the already playing lobby track.
+ const connectedOrRecovering=verified||(state.phase==='reconnecting'&&wasVerified.current);
+ const allowed=!preview&&!failed&&connectedOrRecovering&&state.settings?.musicEnabled===true;
  const volume=clamp(state.settings?.musicVolume)*clamp(state.gameMusicVolume);
  useEffect(()=>{update(allowed,volume);},[allowed,volume]);
  useEffect(()=>{const gesture=()=>start();window.addEventListener('pointerdown',gesture);window.addEventListener('keydown',gesture);window.addEventListener('pagehide',stop);return()=>{window.removeEventListener('pointerdown',gesture);window.removeEventListener('keydown',gesture);window.removeEventListener('pagehide',stop);stop();};},[]);

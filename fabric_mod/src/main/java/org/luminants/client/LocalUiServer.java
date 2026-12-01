@@ -41,7 +41,9 @@ final class LocalUiServer implements AutoCloseable {
             Map.entry(".webp", "image/webp"),
             Map.entry(".woff2", "font/woff2"),
             Map.entry(".m4a", "audio/mp4"),
-            Map.entry(".mp3", "audio/mpeg")
+            Map.entry(".mp3", "audio/mpeg"),
+            Map.entry(".mp4", "video/mp4"),
+            Map.entry(".webm", "video/webm")
     );
     private static final String RESOURCE_ROOT = "assets/luminants/web/";
     private static final int MAX_ACTION_BYTES = 4096;
@@ -160,6 +162,10 @@ final class LocalUiServer implements AutoCloseable {
                 reply(exchange, 404, "text/plain", new byte[0]);
                 return;
             }
+            if (path.equals("/media/lobby_bg.mp4") || path.equals("/media/lobby_bg.webm")) {
+                serveVideo(exchange, path, method);
+                return;
+            }
             byte[] bytes;
             try (InputStream resource = LocalUiServer.class.getClassLoader().getResourceAsStream(RESOURCE_ROOT + path.substring(1))) {
                 if (resource == null) {
@@ -266,6 +272,59 @@ final class LocalUiServer implements AutoCloseable {
         exchange.getResponseHeaders().set("Content-Type", type);
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         if (bytes.length > 0) try (var output = exchange.getResponseBody()) { output.write(bytes); }
+    }
+
+    // Stream directly from the packaged resource. Do not allocate the entire
+    // video on every Chromium seek / range request.
+    private static void serveVideo(HttpExchange exchange, String path, String method) throws IOException {
+        var url = LocalUiServer.class.getClassLoader().getResource(RESOURCE_ROOT + path.substring(1));
+        if (url == null) { reply(exchange, 404, "text/plain", new byte[0]); return; }
+        var connection = url.openConnection();
+        long length = connection.getContentLengthLong();
+        if (length <= 0) { reply(exchange, 500, "text/plain", new byte[0]); return; }
+        var headers = exchange.getResponseHeaders();
+        headers.set("Content-Type", path.endsWith(".mp4") ? "video/mp4" : "video/webm");
+        headers.set("Accept-Ranges", "bytes");
+        long first = 0, last = length - 1;
+        String range = exchange.getRequestHeaders().getFirst("Range");
+        int status = 200;
+        if (range != null) {
+            try {
+                if (!range.matches("bytes=(?:\\d+-\\d*|-\\d+)")) throw new NumberFormatException();
+                String[] parts = range.substring(6).split("-", -1);
+                if (parts[0].isEmpty()) {
+                    long suffix = Long.parseLong(parts[1]);
+                    if (suffix <= 0) throw new NumberFormatException();
+                    first = Math.max(0, length - suffix);
+                } else {
+                    first = Long.parseLong(parts[0]);
+                    if (!parts[1].isEmpty()) last = Math.min(last, Long.parseLong(parts[1]));
+                }
+                if (first >= length || last < first) throw new NumberFormatException();
+            } catch (NumberFormatException invalid) {
+                headers.set("Content-Range", "bytes */" + length);
+                exchange.sendResponseHeaders(416, -1);
+                return;
+            }
+            status = 206;
+            headers.set("Content-Range", "bytes " + first + "-" + last + "/" + length);
+        }
+        long count = last - first + 1;
+        headers.set("Content-Length", Long.toString(count));
+        if (method.equals("HEAD")) { exchange.sendResponseHeaders(status, -1); return; }
+        try (var input = connection.getInputStream()) {
+            input.skipNBytes(first);
+            exchange.sendResponseHeaders(status, count);
+            try (var output = exchange.getResponseBody()) {
+                byte[] buffer = new byte[64 * 1024];
+                while (count > 0) {
+                    int read = input.read(buffer, 0, (int) Math.min(buffer.length, count));
+                    if (read < 0) throw new IOException("Truncated packaged video");
+                    output.write(buffer, 0, read);
+                    count -= read;
+                }
+            }
+        }
     }
 
     private static void serveRange(HttpExchange exchange, String type, byte[] content) throws IOException {

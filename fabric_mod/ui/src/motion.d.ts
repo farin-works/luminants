@@ -1,5 +1,4 @@
 declare module '*LuminantsMotion.jsx' {
  import type {ComponentType} from 'react';
- export const LuminantsLoader:ComponentType<{size?:number;playing?:boolean;label?:string}>;
- export const LuminantsReconnectOverlay:ComponentType<{active?:boolean;playing?:boolean;title?:string;description?:string}>;
+ export const LoadingOverlay:ComponentType<{active:boolean;title:string;description:string;playing?:boolean;fullscreen?:boolean;className?:string;style?:import('react').CSSProperties;onEnterComplete?:()=>void;onExitComplete?:()=>void}>;
 }
