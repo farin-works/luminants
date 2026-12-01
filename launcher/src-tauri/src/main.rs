@@ -98,6 +98,7 @@ struct Core {
     config: PathBuf,
     cancel: AtomicBool,
     busy: AtomicBool,
+    disable_luminants_mod: bool,
     close_requested: AtomicBool,
     close_prompt_pending: AtomicBool,
     game_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -1587,6 +1588,9 @@ async fn launch(app: &AppHandle, c: &Core) -> Res<()> {
             fatal_reports.join("hs_err_pid%p.log").display()
         ),
     ];
+    if c.disable_luminants_mod {
+        jvm_args.push("-Dluminants.mod.disabled=true".into());
+    }
     // The native lobby can reopen this exact Launcher instance when its
     // Ely.by session expires; the browser never receives this executable path.
     if let Ok(exe) = std::env::current_exe() {
@@ -2145,6 +2149,9 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(2);
     }
+    let disable_luminants_mod = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--disable-luminants-mod");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -2193,6 +2200,7 @@ fn main() {
                 config,
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
+                disable_luminants_mod,
                 close_requested: AtomicBool::new(false),
                 close_prompt_pending: AtomicBool::new(false),
                 game_stop: Mutex::new(None),

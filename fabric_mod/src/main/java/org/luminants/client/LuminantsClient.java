@@ -18,10 +18,13 @@ public final class LuminantsClient implements ClientModInitializer {
     private static volatile LobbyRuntime runtime;
     private static volatile MCEFApi.Initialization mcefInitialization;
     private static boolean firstTitle = true;
-    private static boolean vanillaRequested;
+    public static boolean isDisabled() {
+        return Boolean.getBoolean("luminants.mod.disabled");
+    }
 
     @Override
     public void onInitializeClient() {
+        if (isDisabled()) return;
         // Native Chromium initializes asynchronously; the render thread never awaits it.
         mcefInitialization = MCEFApi.initialize();
         ClientTickEvents.END_CLIENT_TICK.register(minecraft -> {
@@ -29,7 +32,7 @@ public final class LuminantsClient implements ClientModInitializer {
                 runtime = new LobbyRuntime(minecraft);
                 runtime.start();
             }
-            if (firstTitle && !vanillaRequested && runtime != null && minecraft.gui.screen() instanceof TitleScreen) {
+            if (firstTitle && runtime != null && minecraft.gui.screen() instanceof TitleScreen) {
                 firstTitle = false;
                 minecraft.gui.setScreen(new LuminantsScreen(runtime));
             }
@@ -40,9 +43,9 @@ public final class LuminantsClient implements ClientModInitializer {
     }
 
     public static void openLobby() {
+        if (isDisabled()) return;
         Minecraft minecraft = Minecraft.getInstance();
         if (runtime != null && !(minecraft.gui.screen() instanceof LuminantsScreen)) {
-            vanillaRequested = false;
             minecraft.gui.setScreen(new LuminantsScreen(runtime));
         }
     }
@@ -72,10 +75,6 @@ public final class LuminantsClient implements ClientModInitializer {
         Minecraft minecraft = Minecraft.getInstance();
         switch (action) {
             case "exit" -> minecraft.stop();
-            case "openVanilla" -> {
-                vanillaRequested = true;
-                minecraft.gui.setScreen(new TitleScreen());
-            }
             case "openLauncher" -> {
                 // Launcher supplies its own native executable path on launch.
                 // It is not a URL or a command passed by browser JavaScript.
@@ -99,7 +98,4 @@ public final class LuminantsClient implements ClientModInitializer {
         }
     }
 
-    static void returnToVanilla() {
-        handleUiNavigation("openVanilla");
-    }
 }

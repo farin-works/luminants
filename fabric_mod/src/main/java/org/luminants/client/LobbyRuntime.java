@@ -313,7 +313,7 @@ final class LobbyRuntime implements AutoCloseable {
                     synchronized (lock) { playerRotation = 0; updateVersion++; }
                     return true;
                 }
-                case "openVanilla", "exit", "openLauncher" -> {
+                case "exit", "openLauncher" -> {
                     Minecraft minecraft = Minecraft.getInstance();
                     minecraft.execute(() -> LuminantsClient.handleUiNavigation(type));
                     return true;

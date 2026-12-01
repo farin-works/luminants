@@ -129,12 +129,12 @@ public final class LuminantsScreen extends Screen {
                 graphics.centeredText(font, explanation, width / 2, height / 2 + 27, 0xFFFF516E);
             }
         }
-        graphics.centeredText(font, "ESC — стандартное меню Minecraft", width / 2, height / 2 + 52, 0xFFB8BEC8);
+
     }
 
     @Override
     public void onClose() {
-        LuminantsClient.returnToVanilla();
+        // Root lobby cannot be closed with Escape.
     }
 
     @Override
@@ -196,10 +196,6 @@ public final class LuminantsScreen extends Screen {
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
-        if (event.key() == 256) { // GLFW_KEY_ESCAPE
-            onClose();
-            return true;
-        }
         if (browser != null) browser.onKeyPressed(event);
         return true;
     }
@@ -214,6 +210,6 @@ public final class LuminantsScreen extends Screen {
         return true;
     }
 
-    @Override public boolean shouldCloseOnEsc() { return true; }
+    @Override public boolean shouldCloseOnEsc() { return false; }
     @Override public boolean isPauseScreen() { return false; }
 }

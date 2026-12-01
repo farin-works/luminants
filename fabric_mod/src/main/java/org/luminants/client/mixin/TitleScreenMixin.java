@@ -18,6 +18,7 @@ public abstract class TitleScreenMixin extends Screen {
 
     @Inject(method = "init", at = @At("TAIL"))
     private void luminants$addLobbyButton(CallbackInfo ci) {
+        if (LuminantsClient.isDisabled()) return;
         addRenderableWidget(Button.builder(Component.literal("LUMINANTS"),
                         ignored -> LuminantsClient.openLobby())
                 .bounds(width - 126, height - 35, 116, 20).build());
