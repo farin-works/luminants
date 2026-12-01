@@ -1,7 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react';
 import { Download, LoaderCircle, LogIn, Minus, Pause, Play, RotateCcw, ScanSearch, Settings, ShieldCheck, Square, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import bg from './assets/bg.webp';
 import logo from './assets/Luminants_logo.svg';
@@ -90,31 +89,17 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [launcher.accountLoading, launcher.account?.status, launcher.account?.uuid, freshWelcome]);
 
-  // Native Rust also gates CloseRequested: closing via OS decorations / Alt+F4
-  // must behave exactly like the in-app X, even if the JS listener is delayed.
-  useEffect(() => {
-    if (!launcher.runningInTauri) return;
-    let mounted = true;
-    const isGameActive = ['running', 'launching', 'stopping'].includes(stateKey(launcher.state.status))
-      || ['launch_minecraft', 'stop_minecraft'].includes(launcher.pending ?? '');
-    const closeListener = getCurrentWindow().onCloseRequested(event => {
-      if (!isGameActive) return;
-      event.preventDefault();
-      if (mounted) setCloseRequested(true);
-    });
-    const nativeListener = listen('launcher-close-requested', () => {
-      if (mounted) setCloseRequested(true);
-    });
-    return () => {
-      mounted = false;
-      void closeListener.then(unlisten => unlisten());
-      void nativeListener.then(unlisten => unlisten());
-    };
-  }, [launcher.runningInTauri, launcher.state.status, launcher.pending]);
-
+  // The in-app X requests confirmation through Rust. OS close/Alt+F4 uses
+  // Rust's native dialog so it also works if the webview is unresponsive.
   const controlWindow = (command: 'minimize' | 'close') => {
     if (!launcher.runningInTauri) return;
-    void getCurrentWindow()[command]().catch(() => setWindowError(t.errors.window));
+    if (command === 'close') {
+      void invoke<boolean>('request_launcher_close')
+        .then(needsConfirmation => { if (needsConfirmation) setCloseRequested(true); })
+        .catch(() => setWindowError(t.errors.window));
+    } else {
+      void getCurrentWindow().minimize().catch(() => setWindowError(t.errors.window));
+    }
   };
 
   const dragWindow = (event: MouseEvent<HTMLElement>) => {
@@ -226,8 +211,9 @@ export default function App() {
       }} />}
       <AuthLoadingOverlay isAuthenticating={launcher.accountPending === 'login_ely'} />
       {closeRequested && <CloseLauncherDialog onDismiss={() => {
-        setCloseRequested(false);
-        void invoke('dismiss_launcher_close').catch(() => setWindowError(t.errors.window));
+        void invoke<void>('dismiss_launcher_close')
+          .then(() => setCloseRequested(false))
+          .catch(() => setWindowError(t.errors.window));
       }}
         onConfirm={() => invoke<void>('confirm_launcher_close')} />}
 

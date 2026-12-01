@@ -552,7 +552,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
 .panel-footer__message:not(:empty) { flex-basis: 100%; }
 .panel-footer__actions { display: flex; justify-content: flex-end; gap: var(--lm-space-2); }
 
-/* Closing the app while Minecraft is running is an explicit hold gesture. */
+/* Closing with an active Minecraft process requires one clear confirmation click. */
 .launcher-close-dialog {
   inset: 50% auto auto 50%;
   translate: -50% -50%;
@@ -582,25 +582,8 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
   font-size: var(--lm-text-md);
   font-weight: 750;
   cursor: pointer;
-  touch-action: none;
-  user-select: none;
 }
 .launcher-close-dialog__confirm:disabled { opacity: .6; cursor: default; }
-.launcher-close-dialog__hold-fill {
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  background: var(--lm-accent);
-  opacity: .25;
-  transform: scaleX(0);
-  transform-origin: left center;
-  transition: transform 0ms linear;
-}
-.launcher-close-dialog__confirm.is-holding .launcher-close-dialog__hold-fill {
-  transform: scaleX(1);
-  transition-duration: 300ms;
-}
-.launcher-close-dialog__confirm-label { position: relative; z-index: 1; text-align: center; }
 .launcher-close-dialog__error { margin: 0; color: var(--lm-danger); font-size: var(--lm-text-sm); }
 
 .settings-section {

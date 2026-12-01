@@ -29,3 +29,6 @@ temps/native-smoke-*/
 launcher/.agents/
 launcher/src-tauri/gen/schemas/
 launcher/.qa/
+
+# Temporary local live-test screenshots (may contain desktop/chat content)
+.tmp/
