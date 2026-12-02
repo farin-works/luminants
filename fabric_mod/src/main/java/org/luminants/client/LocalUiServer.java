@@ -48,6 +48,7 @@ final class LocalUiServer implements AutoCloseable {
     private static final int MAX_ACTION_BYTES = 4096;
 
     private final LobbyRuntime lobby;
+    private final LobbyPerformance performance;
     private final HttpServer server;
     private final ExecutorService pool;
     private final String cookie;
@@ -58,8 +59,9 @@ final class LocalUiServer implements AutoCloseable {
     private volatile byte[] cachedSkin;
     private volatile long skinCacheTime;
 
-    LocalUiServer(LobbyRuntime lobby) throws IOException {
+    LocalUiServer(LobbyRuntime lobby, LobbyPerformance performance) throws IOException {
         this.lobby = lobby;
+        this.performance = performance;
         try (InputStream index = LocalUiServer.class.getClassLoader().getResourceAsStream(RESOURCE_ROOT + "index.html")) {
             if (index == null) throw new IOException("Luminants UI assets missing: run pnpm build before Gradle");
         }
@@ -101,7 +103,8 @@ final class LocalUiServer implements AutoCloseable {
                 reply(exchange, 404, "text/plain", new byte[0]);
                 return;
             }
-            if (path.equals("/api/state") || path.equals("/api/action") || path.equals("/api/skin")) {
+            if (path.equals("/api/state") || path.equals("/api/action") || path.equals("/api/skin")
+                    || path.equals("/api/perf")) {
                 if (!authorized(exchange)) {
                     reply(exchange, 403, "text/plain", new byte[0]);
                     return;
@@ -109,8 +112,15 @@ final class LocalUiServer implements AutoCloseable {
                 switch (path) {
                     case "/api/state" -> {
                         if (!method.equals("GET")) { reply(exchange, 405, "text/plain", new byte[0]); return; }
+                        JsonObject state = lobby.snapshot();
+                        state.addProperty("windowActive", performance.windowActive());
                         reply(exchange, 200, "application/json; charset=utf-8",
-                                lobby.snapshot().toString().getBytes(StandardCharsets.UTF_8));
+                                state.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                    case "/api/perf" -> {
+                        if (!method.equals("GET")) { reply(exchange, 405, "text/plain", new byte[0]); return; }
+                        reply(exchange, 200, "application/json; charset=utf-8",
+                                performance.snapshot().toString().getBytes(StandardCharsets.UTF_8));
                     }
                     case "/api/action" -> {
                         if (!method.equals("POST") || !origin.equals(exchange.getRequestHeaders().getFirst("Origin"))
@@ -161,8 +171,8 @@ final class LocalUiServer implements AutoCloseable {
                 reply(exchange, 404, "text/plain", new byte[0]);
                 return;
             }
-            if (path.equals("/media/lobby_bg.webm")) {
-                serveVideo(exchange, method);
+            if (path.equals("/media/lobby_bg.webm") || path.equals("/media/lobby_bg_720.webm")) {
+                serveVideo(exchange, method, path);
                 return;
             }
             byte[] bytes;
@@ -275,8 +285,8 @@ final class LocalUiServer implements AutoCloseable {
 
     // Stream directly from the packaged resource. Do not allocate the entire
     // video on every Chromium seek / range request.
-    private static void serveVideo(HttpExchange exchange, String method) throws IOException {
-        var url = LocalUiServer.class.getClassLoader().getResource(RESOURCE_ROOT + "media/lobby_bg.webm");
+    private static void serveVideo(HttpExchange exchange, String method, String path) throws IOException {
+        var url = LocalUiServer.class.getClassLoader().getResource(RESOURCE_ROOT + path.substring(1));
         if (url == null) { reply(exchange, 404, "text/plain", new byte[0]); return; }
         var connection = url.openConnection();
         long length = connection.getContentLengthLong();

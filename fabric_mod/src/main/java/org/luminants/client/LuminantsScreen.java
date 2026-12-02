@@ -27,6 +27,7 @@ import java.util.concurrent.CompletionException;
  */
 public final class LuminantsScreen extends Screen {
     private final LobbyRuntime runtime;
+    private final LobbyPerformance performance = new LobbyPerformance();
     private LocalUiServer localUi;
     private MCEFBrowser browser;
     private boolean browserInitializationPending;
@@ -41,9 +42,10 @@ public final class LuminantsScreen extends Screen {
     @Override
     protected void init() {
         if (disposed) return;
+        samplePerformance();
         if (localUi == null) {
             try {
-                localUi = new LocalUiServer(runtime);
+                localUi = new LocalUiServer(runtime, performance);
             } catch (IOException failure) {
                 initializationError = "Luminants UI не найден. Соберите fabric_mod/ui перед запуском.";
                 return;
@@ -67,11 +69,15 @@ public final class LuminantsScreen extends Screen {
                     }
                     MCEFBrowser created = null;
                     try {
-                        created = api.createBrowser(localUi.url(), false);
+                        String url = localUi.url();
+                        if (Boolean.getBoolean("luminants.debug.perf")) url += "?perf=1";
+                        created = api.createBrowser(url, false);
+                        performance.attach(created.getCefBrowser(), System.nanoTime());
                         created.resize(physicalWidth(), physicalHeight());
                         created.setFocus(true);
                         browser = created;
                     } catch (RuntimeException failed) {
+                        performance.detach();
                         if (created != null) {
                             try {
                                 created.close();
@@ -83,6 +89,17 @@ public final class LuminantsScreen extends Screen {
                     }
                 })
         );
+    }
+
+    @Override
+    public void tick() {
+        samplePerformance();
+    }
+
+    private void samplePerformance() {
+        Minecraft minecraft = Minecraft.getInstance();
+        performance.sample(minecraft.getFps(),
+                minecraft.isWindowActive() && !minecraft.getWindow().isIconified(), System.nanoTime());
     }
 
     @Override
@@ -146,6 +163,7 @@ public final class LuminantsScreen extends Screen {
         LocalUiServer closingUi = localUi;
         localUi = null;
         try {
+            performance.detach();
             if (closingBrowser != null) closingBrowser.close();
         } finally {
             if (closingUi != null) closingUi.close();
