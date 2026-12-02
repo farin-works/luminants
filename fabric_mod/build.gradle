@@ -47,8 +47,11 @@ processResources {
     from('../assets/Luminants_logo.svg') {
         into 'assets/luminants/web/media'
     }
-    from(['../assets/lobby_bg.m4a', '../assets/lobby_bg.webm', '../assets/lobby_bg_poster.jpg']) {
+    from(['../assets/lobby_bg.webm', '../assets/lobby_bg_poster.jpg']) {
         into 'assets/luminants/web/media'
+    }
+    from('../assets/lobby_bg_matchmaking.ogg') {
+        into 'assets/luminants/sounds'
     }
 }
 

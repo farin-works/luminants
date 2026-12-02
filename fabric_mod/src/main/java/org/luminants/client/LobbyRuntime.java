@@ -6,7 +6,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.User;
-import net.minecraft.sounds.SoundSource;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -64,6 +63,10 @@ final class LobbyRuntime implements AutoCloseable {
             return;
         }
         realtime.start();
+    }
+
+    float lobbyMusicVolume() {
+        return settings.lobbyMusicVolume();
     }
 
     void phase(String phase) {
@@ -369,7 +372,6 @@ final class LobbyRuntime implements AutoCloseable {
         output.addProperty("selectedMode", settings.mode());
         output.addProperty("selectedTab", settings.tab());
         output.add("settings", settings.asJson());
-        output.addProperty("gameMusicVolume", Minecraft.getInstance().options.getFinalSoundSourceVolume(SoundSource.MUSIC));
         return output;
     }
 

@@ -7,7 +7,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,6 +18,8 @@ public final class LuminantsClient implements ClientModInitializer {
     private static volatile LobbyRuntime runtime;
     private static volatile MCEFApi.Initialization mcefInitialization;
     private static boolean firstTitle = true;
+    private static boolean vanillaMusicMuted;
+    private final LobbyMusic lobbyMusic = new LobbyMusic();
     public static boolean isDisabled() {
         return Boolean.getBoolean("luminants.mod.disabled");
     }
@@ -25,9 +27,17 @@ public final class LuminantsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         if (isDisabled()) return;
+        LobbyMusic.register();
         // Native Chromium initializes asynchronously; the render thread never awaits it.
         mcefInitialization = MCEFApi.initialize();
         ClientTickEvents.END_CLIENT_TICK.register(minecraft -> {
+            if (!vanillaMusicMuted) {
+                // Luminants owns lobby music independently of Minecraft's Music slider.
+                // Persist the vanilla slider at 0 on every game launch.
+                minecraft.options.getSoundSourceOptionInstance(SoundSource.MUSIC).set(0.0);
+                minecraft.options.save();
+                vanillaMusicMuted = true;
+            }
             if (runtime == null && minecraft.getUser() != null) {
                 runtime = new LobbyRuntime(minecraft);
                 runtime.start();
@@ -36,8 +46,10 @@ public final class LuminantsClient implements ClientModInitializer {
                 firstTitle = false;
                 minecraft.gui.setScreen(new LuminantsScreen(runtime));
             }
+            if (runtime != null) lobbyMusic.tick(minecraft, runtime);
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(minecraft -> {
+            lobbyMusic.stop(minecraft);
             if (runtime != null) runtime.close();
         });
     }

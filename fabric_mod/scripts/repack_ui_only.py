@@ -22,7 +22,6 @@ MANIFEST = REPO / 'launcher/src/assets/manifest.json'
 OUTPUT = REPO / 'launcher/src-tauri/resources/luminants-fabric.jar'
 MEDIA = (
     REPO / 'assets/Luminants_logo.svg',
-    REPO / 'assets/lobby_bg.m4a',
     REPO / 'assets/lobby_bg.webm',
     REPO / 'assets/lobby_bg_poster.jpg',
 )
@@ -61,13 +60,14 @@ def main() -> None:
                     target.writestr(info, source.read(info.filename))
                 for name, path in sorted(payload.items()):
                     info = zipfile.ZipInfo(name, (1980, 2, 1, 0, 0, 0))
-                    info.compress_type = zipfile.ZIP_STORED if name.endswith(('.webm', '.m4a', '.jpg')) else zipfile.ZIP_DEFLATED
+                    info.compress_type = zipfile.ZIP_STORED if name.endswith(('.webm', '.jpg')) else zipfile.ZIP_DEFLATED
                     with target.open(info, 'w', force_zip64=True) as stream, path.open('rb') as original:
                         while chunk := original.read(1024 * 1024):
                             stream.write(chunk)
             with zipfile.ZipFile(staged) as result:
                 names = set(result.namelist())
                 assert WEB_ROOT + 'media/lobby_bg.webm' in names
+                assert 'assets/luminants/sounds/lobby_bg_matchmaking.ogg' in names
                 assert WEB_ROOT + 'media/lobby_bg_poster.jpg' in names
                 assert WEB_ROOT + 'index.html' in names
                 if any('hall-of-challengers' in p for p in names):

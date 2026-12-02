@@ -45,6 +45,12 @@ with zipfile.ZipFile(jar) as packaged:
     media = 'assets/luminants/web/media/'
     if media + 'lobby_bg.webm' not in names:
         raise SystemExit('Fabric JAR is missing the optimized WebM video')
+    if 'assets/luminants/sounds/lobby_bg_matchmaking.ogg' not in names:
+        raise SystemExit('Fabric JAR is missing the native looping matchmaking track')
+    if media + 'lobby_bg_matchmaking.mp3' in names:
+        raise SystemExit('Fabric JAR still contains the browser matchmaking track')
+    if media + 'lobby_bg.m4a' in names:
+        raise SystemExit('Fabric JAR still contains the retired lobby track')
     if media + 'lobby_bg.mp4' in names:
         raise SystemExit('Fabric JAR still contains the removed MP4 video')
 new_digest = hashlib.sha512(data).hexdigest()

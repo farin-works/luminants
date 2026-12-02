@@ -1,0 +1,7 @@
+{
+  "lobby_matchmaking": {
+    "sounds": [
+      { "name": "luminants:lobby_bg_matchmaking", "stream": true }
+    ]
+  }
+}

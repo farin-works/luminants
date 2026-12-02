@@ -45,6 +45,7 @@ final class LobbySettings {
 
     synchronized String mode() { return selectedMode; }
     synchronized String tab() { return selectedTab; }
+    synchronized float lobbyMusicVolume() { return musicEnabled ? (float) musicVolume : 0.0F; }
 
     synchronized void setMode(String mode) {
         if (!MODES.contains(mode)) return;

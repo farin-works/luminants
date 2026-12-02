@@ -17,6 +17,7 @@ export interface StartupState {
  videoReady:boolean;
  revealed:boolean;
  loaderEntered:boolean;
+ minimumAuthorizationElapsed:boolean;
  cinematicStarted:boolean;
  hasShownLobby:boolean;
 }
@@ -26,12 +27,13 @@ export type StartupEvent=
  | {type:'video-ready'}
  | {type:'reveal-complete'}
  | {type:'loading-enter-complete'}
+ | {type:'authorization-minimum-elapsed'}
  | {type:'loading-exit-complete'}
  | {type:'cinematic-complete'};
 
 export function initialStartup(preview=false):StartupState {
  return {stage:preview?'ready':'await-video',connection:preview?'ready':'waiting',videoReady:preview,
-  revealed:preview,loaderEntered:false,cinematicStarted:preview,hasShownLobby:preview};
+  revealed:preview,loaderEntered:false,minimumAuthorizationElapsed:preview,cinematicStarted:preview,hasShownLobby:preview};
 }
 
 export function connectionStatus(state:RawState,fetchError:boolean,previouslyShown:boolean):ConnectionStatus {
@@ -48,18 +50,21 @@ export function transitionStartup(state:StartupState,event:StartupEvent):Startup
    if(connection===state.connection)return state;
    // Finish the initial background reveal even when the network fails first.
    if(state.stage==='await-video'||state.stage==='revealing')return {...state,connection};
-   if(connection==='error')return {...state,connection,stage:'error',loaderEntered:false};
-   if(connection==='reconnecting')return {...state,connection,stage:'reconnecting',loaderEntered:state.stage==='loading'||state.stage==='reconnecting'?state.loaderEntered:false};
+   if(connection==='error')return {...state,connection,stage:'error',loaderEntered:false,minimumAuthorizationElapsed:state.hasShownLobby};
+   if(connection==='reconnecting'){
+    if(!state.hasShownLobby)return {...state,connection,stage:'loading'};
+    return {...state,connection,stage:'reconnecting',loaderEntered:state.stage==='loading'||state.stage==='reconnecting'?state.loaderEntered:false};
+   }
    if(connection==='waiting') {
     if(state.hasShownLobby)return {...state,connection,stage:'reconnecting',loaderEntered:false};
     return {...state,connection,stage:state.revealed?'loading':state.videoReady?'revealing':'await-video',loaderEntered:false};
    }
    if(state.hasShownLobby)return {...state,connection,stage:state.stage==='reconnecting'?(state.loaderEntered?'leaving-loading':'reconnecting'):'ready'};
    if(state.stage==='reconnecting' || state.stage==='error'){
-    if(state.revealed)return {...state,connection,stage:state.loaderEntered?'leaving-loading':'loading'};
+    if(state.revealed)return {...state,connection,stage:state.loaderEntered&&state.minimumAuthorizationElapsed?'leaving-loading':'loading'};
     return {...state,connection,stage:state.videoReady?'revealing':'await-video'};
    }
-   if(state.stage==='loading'&&state.loaderEntered)return {...state,connection,stage:'leaving-loading'};
+   if(state.stage==='loading'&&state.loaderEntered&&state.minimumAuthorizationElapsed)return {...state,connection,stage:'leaving-loading'};
    return {...state,connection};
   }
   case 'video-ready':
@@ -69,7 +74,10 @@ export function transitionStartup(state:StartupState,event:StartupEvent):Startup
    return {...state,revealed:true,stage:state.connection==='error'?'error':state.connection==='reconnecting'?'reconnecting':'loading',loaderEntered:false};
   case 'loading-enter-complete':
    if(state.stage!=='loading'&&state.stage!=='reconnecting')return state;
-   return {...state,loaderEntered:true,stage:state.connection==='ready'?'leaving-loading':state.stage};
+   return {...state,loaderEntered:true,stage:state.connection==='ready'&&state.minimumAuthorizationElapsed?'leaving-loading':state.stage};
+  case 'authorization-minimum-elapsed':
+   if(state.hasShownLobby||state.stage!=='loading'||!state.loaderEntered)return state;
+   return {...state,minimumAuthorizationElapsed:true,stage:state.connection==='ready'?'leaving-loading':state.stage};
   case 'loading-exit-complete':
    if(state.stage!=='leaving-loading'||state.connection!=='ready')return state;
    return state.cinematicStarted?{...state,stage:'ready',hasShownLobby:true}:{...state,stage:'cinematic',cinematicStarted:true,hasShownLobby:true};

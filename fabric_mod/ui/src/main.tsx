@@ -5,7 +5,6 @@ import {LoadingOverlay} from '../../../temps/src/LuminantsMotion.jsx';
 import logo from '../../../assets/Luminants_logo.svg';
 import {MODES,initialState,previewState,isPreview,requestState,applyPreview,normalizeRating,type Action,type ModeId,type Tab,type RawState} from './bridge';
 import {SkinPreview} from './skin';
-import {useLobbyMusic} from './music';
 import {LobbyVideoBackground} from './LobbyVideoBackground';
 import {connectionStatus,hasVerifiedLobby,initialStartup,transitionStartup} from './startup';
 import type {Palette} from './bridge';
@@ -33,12 +32,18 @@ function App(){
  const nativeReady=hasVerifiedLobby(state);
  const connection=connectionStatus(state,!!error,startup.hasShownLobby);
  const lobbyInteractive=(startup.stage==='ready')&&(isPreview||nativeReady)&&!error;
- useLobbyMusic(state,!!error,isPreview);
  const busy=useRef(false);
  const [palette,setPalette]=useState<Palette>();
  useEffect(()=>{if(isPreview)return;const ctl=new AbortController();let timer:number;const poll=async()=>{if(!busy.current){try{const next=await requestState(undefined,ctl.signal);if(!busy.current){setState(prev=>JSON.stringify(prev)===JSON.stringify(next)?prev:next);setError('');}}catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Связь недоступна');}}if(!ctl.signal.aborted)timer=window.setTimeout(poll,2000);};void poll();return()=>{ctl.abort();clearTimeout(timer);};},[]);
  useEffect(()=>{const f=(e:KeyboardEvent)=>{if(e.key==='F9'){e.preventDefault();setPanel(v=>!v);} };window.addEventListener('keydown',f);return()=>window.removeEventListener('keydown',f);},[]);
  useEffect(()=>{if(isPreview)return;dispatchStartup({type:'connection',status:connection});},[connection]);
+ useEffect(()=>{
+  if(isPreview||startup.hasShownLobby||startup.stage!=='loading'||!startup.loaderEntered||startup.minimumAuthorizationElapsed)return;
+  // The initial authorization screen stays visible for at least four full seconds,
+  // even if the backend has already verified the player.
+  const timer=window.setTimeout(()=>dispatchStartup({type:'authorization-minimum-elapsed'}),4000);
+  return()=>window.clearTimeout(timer);
+ },[startup.stage,startup.loaderEntered,startup.minimumAuthorizationElapsed,startup.hasShownLobby]);
  async function send(action:Action){if(isPreview){setState(s=>applyPreview(s,action));return;}if(busy.current)return;busy.current=true;setPending(true);try{setState(await requestState(action));setError('');}catch(e){setError(e instanceof Error?e.message:'Не удалось выполнить действие');}finally{busy.current=false;setPending(false);}}
  const selected=(MODES.find(m=>m.id===state.selectedMode)??MODES[0]);const rating=normalizeRating(state.currentRating?.modeId===selected.id?state.currentRating:state.ratings?.items?.find(r=>r.modeId===selected.id));const profile=state.profile??state.account;const currentTab=state.selectedTab??tab;
  const page=state.leaderboardPage??Math.floor((state.leaderboard?.offset??0)/30);const rows=state.leaderboard?.items??[];const canNext=state.leaderboard?.total!==undefined?(page+1)*30<state.leaderboard.total:rows.length===30;
