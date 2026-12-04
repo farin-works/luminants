@@ -1,72 +1,72 @@
 {
-  "generatedAt": "2026-12-04T10:32:29.149Z",
+  "generatedAt": "2026-12-04T12:46:56.065Z",
   "scope": "Isolated system Chrome + Vite DEV; not an MCEF/Minecraft performance result",
   "viewport": "1280x720",
   "cases": {
     "lobby": {
-      "p50RafMs": 66.6,
-      "p95RafMs": 116.7,
-      "p99RafMs": 266.7,
-      "longTasks": 3,
-      "longTaskDurationMs": 977,
-      "videoDroppedFrames": 47,
-      "videoTotalFrames": 75,
+      "p50RafMs": 50,
+      "p95RafMs": 100,
+      "p99RafMs": 100,
+      "longTasks": 1,
+      "longTaskDurationMs": 694,
+      "videoDroppedFrames": 43,
+      "videoTotalFrames": 77,
       "canvasCount": 1,
       "webglContextCreates": 1,
-      "jsHeapUsedBytes": 12492272,
-      "taskDurationSeconds": 1.741315
+      "jsHeapUsedBytes": 10877592,
+      "taskDurationSeconds": 1.484203
     },
     "staticSkin": {
-      "p50RafMs": 50.1,
-      "p95RafMs": 66.7,
-      "p99RafMs": 66.7,
+      "p50RafMs": 49.9,
+      "p95RafMs": 50.1,
+      "p99RafMs": 50.1,
       "longTasks": 0,
       "longTaskDurationMs": 0,
-      "videoDroppedFrames": 36,
-      "videoTotalFrames": 75,
+      "videoDroppedFrames": 20,
+      "videoTotalFrames": 74,
       "canvasCount": 1,
       "webglContextCreates": 1,
-      "jsHeapUsedBytes": 11167200,
-      "taskDurationSeconds": 0.075512
+      "jsHeapUsedBytes": 12620248,
+      "taskDurationSeconds": 0.04815
     },
     "staticSkinPoster": {
       "p50RafMs": 16.7,
       "p95RafMs": 16.7,
-      "p99RafMs": 16.8,
+      "p99RafMs": 16.7,
       "longTasks": 0,
       "longTaskDurationMs": 0,
       "videoDroppedFrames": null,
       "videoTotalFrames": null,
       "canvasCount": 1,
       "webglContextCreates": 1,
-      "jsHeapUsedBytes": 13749480,
-      "taskDurationSeconds": 0.054324
+      "jsHeapUsedBytes": 11641388,
+      "taskDurationSeconds": 0.036157
     },
     "settings": {
-      "p50RafMs": 16.7,
-      "p95RafMs": 16.7,
-      "p99RafMs": 16.8,
+      "p50RafMs": 33.4,
+      "p95RafMs": 50.1,
+      "p99RafMs": 50.1,
       "longTasks": 0,
       "longTaskDurationMs": 0,
-      "videoDroppedFrames": 0,
-      "videoTotalFrames": 0,
+      "videoDroppedFrames": 19,
+      "videoTotalFrames": 75,
       "canvasCount": 0,
       "webglContextCreates": 1,
-      "jsHeapUsedBytes": 15272436,
-      "taskDurationSeconds": 0.049322
+      "jsHeapUsedBytes": 14236476,
+      "taskDurationSeconds": 0.02701
     },
     "graphics": {
-      "p50RafMs": 16.7,
-      "p95RafMs": 16.8,
-      "p99RafMs": 16.8,
+      "p50RafMs": 33.4,
+      "p95RafMs": 50,
+      "p99RafMs": 50.1,
       "longTasks": 0,
       "longTaskDurationMs": 0,
-      "videoDroppedFrames": 0,
-      "videoTotalFrames": 0,
+      "videoDroppedFrames": 14,
+      "videoTotalFrames": 73,
       "canvasCount": 0,
       "webglContextCreates": 1,
-      "jsHeapUsedBytes": 18499364,
-      "taskDurationSeconds": 0.051151
+      "jsHeapUsedBytes": 20769900,
+      "taskDurationSeconds": 0.042933
     }
   }
 }
