@@ -9,15 +9,23 @@ type Sample={
   longTasks:number;longTaskDurationMs:number;
   videoDroppedFrames:number|null;videoTotalFrames:number|null;
   webglContextCreates:number;canvasCount:number;
+  reactCommits:number|null;webglDrawCalls:number|null;
+  peakPendingRaf:number|null;pendingRafAtEnd:number|null;
   jsHeapUsedBytes:number|null;taskDurationSeconds:number|null;
 };
 
 async function measure(page:import('@playwright/test').Page):Promise<Sample>{
   const session=await page.context().newCDPSession(page);
   await session.send('Performance.enable');
+  const begin=Object.fromEntries((await session.send('Performance.getMetrics')).metrics.map(({name,value})=>[name,value]));
   const sample=await page.evaluate(async()=>{
     const raf:number[]=[];
     const longTasks:number[]=[];
+    const counters=(window as unknown as {__luminantsPerf?:{pending:number;peak:number;draws:number};__luminantsReactCommits?:number});
+    const perf=counters.__luminantsPerf;
+    const startingDraws=perf?.draws??0;
+    const startingCommits=counters.__luminantsReactCommits;
+    if(perf)perf.peak=perf.pending;
     const initialQuality=document.querySelector('video')?.getVideoPlaybackQuality?.();
     const initialDropped=initialQuality?.droppedVideoFrames??0;
     const initialFrames=initialQuality?.totalVideoFrames??0;
@@ -47,13 +55,21 @@ async function measure(page:import('@playwright/test').Page):Promise<Sample>{
       videoDroppedFrames:quality?quality.droppedVideoFrames-initialDropped:null,
       videoTotalFrames:quality?quality.totalVideoFrames-initialFrames:null,
       canvasCount:document.querySelectorAll('canvas').length,
-      webglContextCreates:(window as unknown as {__webglCreates?:number}).__webglCreates??0
+      webglContextCreates:(window as unknown as {__webglCreates?:number}).__webglCreates??0,
+      reactCommits:startingCommits===undefined?null:(counters.__luminantsReactCommits??0)-startingCommits,
+      webglDrawCalls:perf?(perf.draws-startingDraws):null,
+      peakPendingRaf:perf?.peak??null,
+      pendingRafAtEnd:perf?.pending??null
     };
   });
   const metrics=await session.send('Performance.getMetrics');
   await session.detach();
   const values=Object.fromEntries(metrics.metrics.map(({name,value})=>[name,value]));
-  return {...sample,jsHeapUsedBytes:values.JSHeapUsedSize??null,taskDurationSeconds:values.TaskDuration??null};
+  const duration=values.TaskDuration!==undefined&&begin.TaskDuration!==undefined?Math.max(0,values.TaskDuration-begin.TaskDuration):null;
+  // CDP TaskDuration can include dispatch outside the RAF sample and must not
+  // be converted to a utilization percentage using a nominal 2.4-second span.
+  return {...sample,jsHeapUsedBytes:values.JSHeapUsedSize??null,
+   taskDurationSeconds:duration===null?null:Number(duration.toFixed(3))};
 }
 
 test('collect reproducible browser-only UI performance evidence',async({page})=>{
@@ -61,6 +77,31 @@ test('collect reproducible browser-only UI performance evidence',async({page})=>
     const original=HTMLCanvasElement.prototype.getContext;
     const seen=new WeakSet<HTMLCanvasElement>();
     (window as unknown as {__webglCreates:number}).__webglCreates=0;
+    const stats={pending:0,peak:0,draws:0};
+    (window as unknown as {__luminantsPerf:typeof stats}).__luminantsPerf=stats;
+    const nativeRaf=window.requestAnimationFrame.bind(window);
+    const nativeCancel=window.cancelAnimationFrame.bind(window);
+    const outstanding=new Set<number>();
+    window.requestAnimationFrame=callback=>{
+      const id=nativeRaf(time=>{outstanding.delete(id);stats.pending=outstanding.size;callback(time);});
+      outstanding.add(id);
+      stats.pending=outstanding.size;stats.peak=Math.max(stats.peak,stats.pending);
+      return id;
+    };
+    window.cancelAnimationFrame=id=>{
+      outstanding.delete(id);stats.pending=outstanding.size;nativeCancel(id);
+    };
+    for(const context of [window.WebGLRenderingContext,window.WebGL2RenderingContext]){
+      if(!context)continue;
+      for(const method of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced'] as const){
+        const prototype=context.prototype as unknown as Record<string,Function>;
+        const originalDraw=prototype[method];
+        if(typeof originalDraw==='function')prototype[method]=function(...args:unknown[]){
+          stats.draws++;
+          return originalDraw.apply(this,args);
+        };
+      }
+    }
     HTMLCanvasElement.prototype.getContext=function(type,...args){
       if((type==='webgl'||type==='webgl2'||type==='experimental-webgl')&&!seen.has(this)){
         seen.add(this);
