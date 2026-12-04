@@ -128,6 +128,7 @@ test('repeated open and close leaves one stable video and no hidden skin viewer 
     await expect(page.locator('.lobby-footer')).toHaveCount(0);
     await expect(page.locator('video')).toHaveCount(1);
     await expect(page.locator('video[data-test-identity="persistent"]')).toHaveCount(1);
+    await expect.poll(()=>page.locator('video').evaluate(video=>(video as HTMLVideoElement).paused)).toBe(false);
     await expect(page.getByRole('navigation',{name:'Разделы'})).toBeVisible();
     await page.getByRole('button',{name:'Закрыть настройки'}).click();
     await expect(page.locator('.lobby-footer')).toHaveCount(1);
@@ -135,6 +136,17 @@ test('repeated open and close leaves one stable video and no hidden skin viewer 
     await expect(page.locator('video[data-test-identity="persistent"]')).toHaveCount(1);
     expect(await page.locator('.skin-model canvas').count()).toBeLessThanOrEqual(1);
   }
+});
+
+test('cinematic background reaches original zoom without an expensive animated blur',async({page})=>{
+  await page.goto('/');
+  const scene=page.locator('.luminants-video-scene[data-cinematic="true"]');
+  await expect(scene).toBeVisible();
+  await expect.poll(()=>scene.evaluate(element=>{
+    const transform=getComputedStyle(element).transform;
+    return transform==='none'?1:new DOMMatrixReadOnly(transform).a;
+  })).toBeGreaterThan(1.075);
+  await expect(scene).toHaveCSS('filter','none');
 });
 
 test('native updates and telemetry during pointer drag do not overwrite the edited field',async({page})=>{
