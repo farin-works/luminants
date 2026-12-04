@@ -18,17 +18,15 @@ interface Props {
 export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,animated=true,frameRate=60,windowActive=true}:Props){
  const container=useRef<HTMLDivElement>(null);
  const viewer=useRef<SkinViewer|null>(null);
- const animate=useRef(animated);
  const active=useRef(windowActive);
- const limit=useRef(frameRate);
+ const idle=useRef<IdleAnimation|null>(null);
+ if(idle.current===null)idle.current=new IdleAnimation();
  const skinReady=useRef(false);
  const loadedSkin=useRef('');
  const loadVersion=useRef(0);
  const [unavailable,setUnavailable]=useState(false);
 
- animate.current=animated;
  active.current=windowActive;
- limit.current=frameRate;
 
  useEffect(()=>{
   const host=container.current;
@@ -53,32 +51,18 @@ export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,a
   instance.controls.enablePan=false;
   instance.controls.enableZoom=false;
   instance.playerObject.rotation.y=-Math.PI/7;
-  const idle=new IdleAnimation();
-  const resize=()=>{if(!host.isConnected)return;instance.setSize(Math.max(1,host.clientWidth),Math.max(1,host.clientHeight));instance.render();};
+  const resize=()=>{if(!host.isConnected)return;instance.setSize(Math.max(1,host.clientWidth),Math.max(1,host.clientHeight));if(active.current)instance.render();};
   const observer=new ResizeObserver(resize);
   observer.observe(host);
   const renderOnce=()=>{if(active.current)instance.render();};
   instance.controls.addEventListener('change',renderOnce);
-  const lost=(event:Event)=>{event.preventDefault();setUnavailable(true);};
+  const lost=(event:Event)=>{event.preventDefault();skinReady.current=false;setUnavailable(true);};
   canvas.addEventListener('webglcontextlost',lost);
-  let raf=0,last=0;
-  const frame=(now:number)=>{
-   raf=window.requestAnimationFrame(frame);
-   if(!active.current||!animate.current||!skinReady.current)return;
-   const interval=1000/Math.max(1,Math.min(120,limit.current));
-   if(now-last<interval)return;
-   const delta=last===0?0:Math.min(.1,(now-last)/1000);
-   last=now;
-   idle.update(instance.playerObject,delta);
-   instance.render();
-  };
-  raf=window.requestAnimationFrame(frame);
   resize();
   return()=>{
    loadVersion.current++;
    loadedSkin.current='';
    skinReady.current=false;
-   window.cancelAnimationFrame(raf);
    observer.disconnect();
    instance.controls.removeEventListener('change',renderOnce);
    canvas.removeEventListener('webglcontextlost',lost);
@@ -87,6 +71,25 @@ export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,a
    canvas.remove();
   };
  },[Boolean(url)]);
+
+ // Zero RAF callbacks while minimized, on hidden tabs, or with animation off.
+ useEffect(()=>{
+  const instance=viewer.current;
+  if(!instance||!animated||!windowActive||!url)return;
+  let raf=0,last=0;
+  const frame=(now:number)=>{
+   raf=window.requestAnimationFrame(frame);
+   if(!skinReady.current)return;
+   const interval=1000/Math.max(1,Math.min(120,frameRate));
+   if(now-last<interval)return;
+   const delta=last===0?0:Math.min(.1,(now-last)/1000);
+   last=now;
+   idle.current?.update(instance.playerObject,delta);
+   instance.render();
+  };
+  raf=window.requestAnimationFrame(frame);
+  return()=>window.cancelAnimationFrame(raf);
+ },[animated,windowActive,frameRate,Boolean(url)]);
 
  useEffect(()=>{
   const instance=viewer.current;

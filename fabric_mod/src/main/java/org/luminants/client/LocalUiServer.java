@@ -114,6 +114,7 @@ final class LocalUiServer implements AutoCloseable {
                         if (!method.equals("GET")) { reply(exchange, 405, "text/plain", new byte[0]); return; }
                         JsonObject state = lobby.snapshot();
                         state.addProperty("windowActive", performance.windowActive());
+                        state.add("performance", performance.snapshot());
                         reply(exchange, 200, "application/json; charset=utf-8",
                                 state.toString().getBytes(StandardCharsets.UTF_8));
                     }

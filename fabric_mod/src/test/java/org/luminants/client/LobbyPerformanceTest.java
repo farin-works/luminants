@@ -73,6 +73,29 @@ class LobbyPerformanceTest {
         assertTrue(performance.snapshot().get("cefPaintFps").isJsonNull());
     }
 
+    @Test void changingLobbyRateUpdatesCefWithoutOverwritingGameFps() {
+        FakeBrowser fake = new FakeBrowser();
+        LobbyPerformance performance = new LobbyPerformance();
+        performance.attach(fake.browser, 0L);
+        fake.paint(false, true);
+        assertEquals(60, fake.requestedRate.get());
+
+        performance.setTargetFrameRate(90);
+        assertTrue(performance.snapshot().get("browserFrameLimit").isJsonNull());
+        fake.paint(false, true);
+        assertEquals(90, fake.requestedRate.get());
+        assertEquals(2, fake.rateRequests.get());
+        assertEquals(90, performance.snapshot().get("browserTargetFrameLimit").getAsInt());
+
+        // A user-configured 144 gameplay FPS is telemetry, not a setting the
+        // CEF limiter is permitted to alter.
+        performance.sample(144, true, 1_000_000_000L);
+        assertEquals(144, performance.snapshot().get("minecraftFps").getAsInt());
+        performance.setTargetFrameRate(999);
+        fake.paint(false, true);
+        assertEquals(60, fake.requestedRate.get());
+    }
+
     private static final class FakeBrowser {
         private final AtomicReference<Consumer<CefPaintEvent>> listener = new AtomicReference<>();
         private final AtomicInteger requestedRate = new AtomicInteger();
