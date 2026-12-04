@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useRef,useState,type MutableRefObject} from 'react';
 import type {NativeOptionField,RawState,SettingValue} from '../../bridge';
-import {Button,Slider as RadixSlider,Switch,Select,Tabs,TabsList,TabsTrigger,TabsContent,ConfirmDialog,DialogCancel} from '../ui/settings-primitives';
+import {Button,Slider as RadixSlider,Switch,Select,Tabs,TabsList,TabsTrigger,TabsContent,ScrollArea,ConfirmDialog,DialogCancel} from '../ui/settings-primitives';
 import './settings.css';
 import {usePerformance} from './performance-store';
 
@@ -164,7 +164,7 @@ export function SettingsScreen({state,pending,preview,controller,submit,onClose,
  return <Tabs value={category} onValueChange={v=>setCategory(v as Category)} className='settings-shell'>
   <div className='settings-heading'><div><h1>Настройки</h1><p>Параметры Minecraft и интерфейса Luminants</p></div><button type='button' onClick={onClose} aria-label='Закрыть настройки'>Закрыть ✕</button></div>
   <SettingsNavigation/>
-  <TabsContent key={category} value={category} className='settings-scroll'>
+  <TabsContent key={category} value={category} className='settings-tab-content'><ScrollArea className='settings-scroll'>
    {category==='general'?<SettingsGroup title='Интерфейс Luminants'>
     {lobbyToggle('reducedMotion','Упрощённые анимации','Сокращает движения и переходы интерфейса')}
    </SettingsGroup>:null}
@@ -187,7 +187,7 @@ export function SettingsScreen({state,pending,preview,controller,submit,onClose,
      <SettingRow name='Громкость музыки лобби'><Slider label="Громкость музыки лобби" value={Number(draft.lobby.musicVolume??.55)} min={0} max={1} step={.05} disabled={locked||draft.lobby.musicEnabled===false} format={v=>Math.round(v*100)+'%'} onChange={value=>editLobby('musicVolume',value)}/></SettingRow>
     </SettingsGroup>
    </>:null}
-  </TabsContent>
+  </ScrollArea></TabsContent>
   <div className='settings-actions'>
    <div className='settings-feedback' aria-live='polite'>{refreshing?'Обновление настроек…':working?'Применение настроек…':message|| (unsaved?'Есть несохранённые изменения':preview?'Предпросмотр: изменения сохраняются только в этой вкладке браузера':'Все изменения сохранены')}</div>
    <Button ref={resetButton} disabled={locked} onClick={()=>setResetOpen(true)}>Сбросить по умолчанию</Button>

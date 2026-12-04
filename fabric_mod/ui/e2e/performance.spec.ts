@@ -77,8 +77,8 @@ test('collect reproducible browser-only UI performance evidence',async({page})=>
   const staticSkin=await measure(page);
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('luminants:mock-settings',{detail:{lobby:{videoEnabled:false}}})));
   const staticSkinPoster=await measure(page);
-  // Re-enable the normal effects before entering settings, so the settings
-  // sample proves intentional video pause rather than merely disabled video.
+  // Re-enable effects before settings so the same persistent video continues
+  // playing while React unmounts the SkinView3D for that tab.
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('luminants:mock-settings',{detail:{lobby:{videoEnabled:true,skinAnimationEnabled:true}}})));
   await page.waitForTimeout(300);
   await page.getByRole('navigation',{name:'Разделы'}).getByRole('button',{name:'Настройки'}).click();

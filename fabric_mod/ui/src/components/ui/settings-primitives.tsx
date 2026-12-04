@@ -5,6 +5,7 @@ import * as SliderPrimitive from '@radix-ui/react-slider';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as SwitchPrimitive from '@radix-ui/react-switch';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
+import * as ScrollAreaPrimitive from '@radix-ui/react-scroll-area';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import {Check,ChevronDown} from 'lucide-react';
 import {cva} from 'class-variance-authority';
@@ -20,5 +21,6 @@ export function Tabs(props:ComponentProps<typeof TabsPrimitive.Root>){return <Ta
 export function TabsList(props:ComponentProps<typeof TabsPrimitive.List>){return <TabsPrimitive.List data-slot="tabs-list" {...props}/>;}
 export function TabsTrigger(props:ComponentProps<typeof TabsPrimitive.Trigger>){return <TabsPrimitive.Trigger data-slot="tabs-trigger" {...props}/>;}
 export function TabsContent(props:ComponentProps<typeof TabsPrimitive.Content>){return <TabsPrimitive.Content data-slot="tabs-content" {...props}/>;}
+export function ScrollArea({children,className}:{children:ReactNode;className?:string}){return <ScrollAreaPrimitive.Root className={cn('lm-scroll-area',className)} type="auto"><ScrollAreaPrimitive.Viewport className="lm-scroll-viewport">{children}</ScrollAreaPrimitive.Viewport><ScrollAreaPrimitive.Scrollbar orientation="vertical" className="lm-scroll-bar"><ScrollAreaPrimitive.Thumb className="lm-scroll-thumb"/></ScrollAreaPrimitive.Scrollbar><ScrollAreaPrimitive.Corner/></ScrollAreaPrimitive.Root>;}
 export function ConfirmDialog({open,onOpenChange,title,description,children,onCloseAutoFocus}:{open:boolean;onOpenChange:(open:boolean)=>void;title:string;description:string;children:ReactNode;onCloseAutoFocus?:ComponentProps<typeof AlertDialogPrimitive.Content>['onCloseAutoFocus']}){return <AlertDialogPrimitive.Root open={open} onOpenChange={onOpenChange}><AlertDialogPrimitive.Portal><AlertDialogPrimitive.Overlay data-slot="alert-dialog-overlay" className="lm-dialog-overlay"/><AlertDialogPrimitive.Content data-slot="alert-dialog-content" className="lm-dialog-content" onCloseAutoFocus={onCloseAutoFocus}><AlertDialogPrimitive.Title>{title}</AlertDialogPrimitive.Title><AlertDialogPrimitive.Description>{description}</AlertDialogPrimitive.Description><div className="lm-dialog-actions">{children}</div></AlertDialogPrimitive.Content></AlertDialogPrimitive.Portal></AlertDialogPrimitive.Root>;}
 export const DialogCancel=AlertDialogPrimitive.Cancel;

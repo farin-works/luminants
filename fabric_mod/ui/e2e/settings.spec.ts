@@ -11,6 +11,7 @@ async function openSettings(page:import('@playwright/test').Page){
 
 test('settings replaces the lobby DOM and opening lobby restores its primary controls',async({page})=>{
   await openSettings(page);
+  await expect(page.getByRole('navigation',{name:'Разделы'})).toBeVisible();
   await expect(page.locator('.lobby-footer')).toHaveCount(0);
   await expect(page.getByText('FIND MATCH')).toHaveCount(0);
   await expect(page.locator('.modes')).toHaveCount(0);
@@ -118,17 +119,20 @@ test('settings remain usable after repeated category changes and window resize',
   }
 });
 
-test('repeated open and close leaves no hidden skin viewer, lobby footer or video playback behind settings',async({page})=>{
+test('repeated open and close leaves one stable video and no hidden skin viewer or footer',async({page})=>{
   await page.goto('/');
+  await page.locator('video').evaluate(video=>(video as HTMLVideoElement).dataset.testIdentity='persistent');
   for(let count=0;count<5;count++){
     await page.getByRole('navigation',{name:'Разделы'}).getByRole('button',{name:'Настройки'}).click();
     await expect(page.locator('.skin-model')).toHaveCount(0);
     await expect(page.locator('.lobby-footer')).toHaveCount(0);
     await expect(page.locator('video')).toHaveCount(1);
-    await expect.poll(()=>page.locator('video').evaluate(video=>(video as HTMLVideoElement).paused)).toBe(true);
+    await expect(page.locator('video[data-test-identity="persistent"]')).toHaveCount(1);
+    await expect(page.getByRole('navigation',{name:'Разделы'})).toBeVisible();
     await page.getByRole('button',{name:'Закрыть настройки'}).click();
     await expect(page.locator('.lobby-footer')).toHaveCount(1);
     await expect(page.locator('.skin-model')).toHaveCount(1);
+    await expect(page.locator('video[data-test-identity="persistent"]')).toHaveCount(1);
     expect(await page.locator('.skin-model canvas').count()).toBeLessThanOrEqual(1);
   }
 });

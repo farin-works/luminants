@@ -11,7 +11,12 @@
 .settings-navigation button:hover{color:var(--lm-fg);background:rgba(243,245,248,.04)}
 .settings-navigation button[data-state=active]{color:var(--lm-fg)}
 .settings-navigation button[data-state=active]:after{position:absolute;left:12%;right:12%;bottom:-1px;height:2px;background:var(--lm-accent);content:''}
-.settings-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:6px 27px 25px;scrollbar-color:var(--lm-stroke-strong) transparent;scrollbar-width:thin}
+.settings-tab-content{flex:1;min-height:0;display:flex;overflow:hidden}
+.settings-scroll{flex:1;min-width:0;min-height:0;position:relative}
+.lm-scroll-viewport{width:100%;height:100%;overscroll-behavior:contain}
+.lm-scroll-viewport>div{padding:6px 27px 25px}
+.lm-scroll-bar{display:flex;width:8px;padding:2px;background:rgba(243,245,248,.035);touch-action:none;user-select:none}
+.lm-scroll-thumb{flex:1;border-radius:3px;background:var(--lm-stroke-strong)}
 .settings-group{margin-top:22px}
 .settings-group-title{margin:0 0 13px 0}
 .settings-group-title h2{margin:0;font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
@@ -36,7 +41,7 @@
 .settings-actions .settings-apply:hover:not(:disabled){background:var(--lm-cta-hover)}
 @media(max-width:900px){
  .settings-heading{padding:14px 18px}
- .settings-scroll{padding:5px 16px 18px}
+ .lm-scroll-viewport>div{padding:5px 16px 18px}
  .settings-navigation{padding:0 8px}
  .settings-actions{padding:12px 16px}
  .setting-row{grid-template-columns:minmax(140px,1fr) minmax(195px,46%)}
@@ -50,11 +55,10 @@
  .settings-actions .settings-feedback{flex-basis:100%}
 }
 
-.settings-shell{background:var(--lm-surface-solid)}
+.settings-shell{background:var(--lm-surface)}
 .settings-navigation{flex:0 0 auto}
-.settings-scroll{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:0 22px}
 .settings-group{min-width:0}
-.setting-row{grid-template-columns:minmax(0,1fr) minmax(115px,44%)}
+.setting-row{grid-template-columns:minmax(0,1fr) minmax(280px,42%)}
 .setting-control{padding:8px 12px}
 .setting-switch{display:flex;align-items:center;justify-content:flex-end;gap:9px;width:100%;font-size:12px;color:var(--lm-muted)}
 .lm-switch{flex:none;display:inline-flex;width:34px;height:20px;padding:2px;justify-content:flex-start;border:1px solid var(--lm-stroke-strong);border-radius:var(--lm-radius-sm);background:var(--lm-bg)}
@@ -79,14 +83,13 @@
 .lm-dialog-content p{color:var(--lm-muted);line-height:1.6}
 .lm-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .lm-settings-button.settings-apply{background:var(--lm-cta-bg);color:var(--lm-cta-fg);border-color:var(--lm-cta-bg)}
-@media(max-width:1050px){.settings-scroll{grid-template-columns:1fr}.setting-row{grid-template-columns:minmax(0,1fr) minmax(125px,44%)}}
+@media(max-width:1050px){.setting-row{grid-template-columns:minmax(0,1fr) minmax(200px,44%)}}
 @media(max-width:620px){.settings-actions button{min-width:0}.settings-heading{gap:8px}.setting-row{grid-template-columns:minmax(0,1fr) minmax(105px,48%)}}
 
-.settings-surface{position:relative;z-index:2;display:flex;justify-content:center;width:100%;height:100dvh;min-height:0;padding:16px max(16px,4vw);background:var(--lm-bg);overflow:hidden}
-.settings-surface .settings-shell{width:min(1200px,100%);height:100%;border:1px solid var(--lm-stroke);overflow:hidden}
-.settings-bg .lobby-video-layer{visibility:hidden}
+.main-settings{display:flex;justify-content:center;align-items:stretch;padding:16px 4%;min-height:0;overflow:hidden}
+.settings-view{display:flex;min-width:0;min-height:0;width:min(1100px,100%);height:calc(100dvh - 66px - 32px);max-height:900px;border:1px solid var(--lm-stroke);background:rgba(16,16,20,.90);overflow:hidden}
+.settings-view .settings-shell{height:100%;overflow:hidden}
 .settings-shell .settings-heading{flex:none}
 .settings-shell .settings-scroll{min-height:0}
-@media(max-width:620px){.settings-surface{padding:0}.settings-surface .settings-shell{border:0}}
-
-.settings-surface .native-notice{top:8px;right:8px;max-width:min(440px,90vw)}
+@media(max-width:900px){.settings-view{height:calc(100dvh - 60px - 24px)}}
+@media(max-width:620px){.main-settings{padding:0}.settings-view{height:calc(100dvh - 100px);max-height:none;border:0}}
