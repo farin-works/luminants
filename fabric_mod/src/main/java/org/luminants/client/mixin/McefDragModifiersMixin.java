@@ -1,6 +1,7 @@
 package org.luminants.client.mixin;
 
 import net.dimaskama.mcef.impl.MCEFBrowserImpl;
+import org.luminants.client.input.McefDragModifiers;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;

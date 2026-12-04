@@ -1,9 +1,9 @@
-package org.luminants.client.mixin;
+package org.luminants.client.input;
 
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 
-/** Pure AWT modifier conversion, kept outside the transformed MCEF class. */
+/** Pure AWT modifier conversion, kept outside the Fabric Mixin package. */
 public final class McefDragModifiers {
     private McefDragModifiers() { }
 
