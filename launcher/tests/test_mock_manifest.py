@@ -1,5 +1,6 @@
 """Offline checks for the single bundled configuration and synthetic fixtures."""
 
+import hashlib
 import json
 import pathlib
 import re
@@ -37,6 +38,13 @@ class BundledManifestTests(unittest.TestCase):
         for mod in mods:
             self.assertGreater(mod["size"], 0)
             self.assertRegex(mod["sha512"], re.compile(r"^[a-f0-9]{128}$"))
+            if mod["url"] == "bundled:luminants":
+                self.assertEqual(mod["id"], "luminants")
+                artifact = ROOT / "src-tauri/resources/luminants-fabric.jar"
+                content = artifact.read_bytes()
+                self.assertEqual(mod["size"], len(content))
+                self.assertEqual(mod["sha512"], hashlib.sha512(content).hexdigest())
+                continue
             address = urlparse(mod["url"])
             self.assertEqual(address.scheme, "https")
             self.assertIn(address.hostname, self.manifest["security"]["assetHosts"])

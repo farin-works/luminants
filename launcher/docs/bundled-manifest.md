@@ -4,7 +4,7 @@
 
 ## Changing the game build
 
-1. Edit `src/assets/manifest.json`: Minecraft / Fabric Loader / Java versions, the approved mod and resource pack records (`id`, `version`, HTTPS `url`, actual `sha512`, byte `size`) and `security.assetHosts` for exact approved CDN hostnames. Only add hosts you control or trust. Do not use wildcard entries.
+1. Edit `src/assets/manifest.json`: Minecraft / Fabric Loader / Java versions, the approved mod and resource pack records (`id`, `version`, `url`, actual `sha512`, byte `size`) and `security.assetHosts` for exact approved CDN hostnames. External resources require HTTPS; the unique first-party Fabric mod uses `bundled:luminants` and must match `src-tauri/resources/luminants-fabric.jar` byte for byte. Only add hosts you control or trust. Do not use wildcard entries.
 2. Increment `revisionNumber` and update `revision` when releasing a new game build. Minecraft version, Fabric Loader version and the approved mod/resource-pack list are all read from this JSON; existing upstream metadata must support the combination you select. Java provisioning is currently hardcoded to **Java 25**, so changing `javaMajor` requires a Rust/runtime update.
 3. Verify metadata (without downloading JARs): `python3 scripts/verify_remote_pins.py`. For an explicit manual Modrinth metadata refresh, run `python3 scripts/update_manifest_pins.py`, review the resulting diff, and verify again.
 4. Regenerate negative test fixtures: `python3 scripts/generate_fixtures.py`. Run the Python, Rust and frontend test suites, build the new Tauri launcher, then distribute the new signed desktop package through your normal updater or installer. There is **no automatic updater implemented or certified** in this repository.
