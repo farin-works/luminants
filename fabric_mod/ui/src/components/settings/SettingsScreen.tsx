@@ -88,6 +88,8 @@ function FrameDiagnostics({initial}:{initial:RawState['performance']}){
 
 export function SettingsScreen({state,pending,preview,controller,submit,onClose,refreshing,resolveFullscreen}:Props){
  const [category,setCategory]=useState<Category>('general');
+ const [resetOpen,setResetOpen]=useState(false);
+ const resetButton=useRef<HTMLButtonElement>(null);
  const baseline=useMemo(()=>sourceDraft(state),[state.nativeOptions,state.settings]);
  const [edits,setEdits]=useState<Draft>(emptyDraft);
  const draft=mergeDraft(baseline,edits);
@@ -188,10 +190,11 @@ export function SettingsScreen({state,pending,preview,controller,submit,onClose,
   </TabsContent>
   <div className='settings-actions'>
    <div className='settings-feedback' aria-live='polite'>{refreshing?'Обновление настроек…':working?'Применение настроек…':message|| (unsaved?'Есть несохранённые изменения':preview?'Предпросмотр: изменения сохраняются только в этой вкладке браузера':'Все изменения сохранены')}</div>
-   <Button disabled={locked} onClick={resetCategory}>Сбросить по умолчанию</Button>
+   <Button ref={resetButton} disabled={locked} onClick={()=>setResetOpen(true)}>Сбросить по умолчанию</Button>
    <Button disabled={locked||!unsaved} onClick={discard}>Отмена</Button>
    <Button variant='default' disabled={locked||!unsaved} onClick={()=>void apply()}>Применить</Button>
   </div>
+  <ConfirmDialog open={resetOpen} onOpenChange={setResetOpen} title="Сбросить настройки категории?" description="Будут восстановлены значения по умолчанию только для выбранной категории. Чтобы сохранить изменения, нажмите «Применить»." onCloseAutoFocus={event=>{event.preventDefault();resetButton.current?.focus();}}><DialogCancel asChild><Button>Отмена</Button></DialogCancel><Button variant="default" disabled={locked} onClick={()=>{resetCategory();setResetOpen(false);}}>Сбросить</Button></ConfirmDialog>
   <ConfirmDialog open={!!fullscreenConfirmation} onOpenChange={open=>{if(!open)void settleFullscreen(false);}} title="Сохранить режим экрана?" description="Предыдущий режим автоматически восстановится через 12 секунд."><DialogCancel asChild><Button disabled={working} onClick={()=>void settleFullscreen(false)}>Вернуть прежний</Button></DialogCancel><Button disabled={working} variant="default" onClick={()=>void settleFullscreen(true)}>Сохранить режим</Button></ConfirmDialog>
  </Tabs>;
 }
