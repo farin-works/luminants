@@ -25,6 +25,9 @@ final class LobbySettings {
     private boolean musicEnabled = true;
     private boolean reducedMotion = false;
     private String effectsQuality = "MEDIUM";
+    private int lobbyFrameRate = 60;
+    private boolean videoEnabled = true;
+    private boolean skinAnimationEnabled = true;
 
     LobbySettings(Path file) {
         this.file = file;
@@ -38,6 +41,10 @@ final class LobbySettings {
             musicEnabled = readBoolean(json, "musicEnabled", musicEnabled);
             reducedMotion = readBoolean(json, "reducedMotion", reducedMotion);
             effectsQuality = validQuality(readString(json, "effectsQuality", effectsQuality));
+            int savedFps = json.has("lobbyFrameRate") ? json.get("lobbyFrameRate").getAsInt() : 60;
+            lobbyFrameRate = validFrameRate(savedFps) ? savedFps : 60;
+            videoEnabled = readBoolean(json, "videoEnabled", videoEnabled);
+            skinAnimationEnabled = readBoolean(json, "skinAnimationEnabled", skinAnimationEnabled);
         } catch (IOException | RuntimeException ignored) {
             // Corrupt optional settings never prevent Ely.by session verification.
         }
@@ -46,6 +53,7 @@ final class LobbySettings {
     synchronized String mode() { return selectedMode; }
     synchronized String tab() { return selectedTab; }
     synchronized float lobbyMusicVolume() { return musicEnabled ? (float) musicVolume : 0.0F; }
+    synchronized int lobbyFrameRate() { return lobbyFrameRate; }
 
     synchronized void setMode(String mode) {
         if (!MODES.contains(mode)) return;
@@ -61,22 +69,64 @@ final class LobbySettings {
 
     synchronized boolean set(String key, JsonObject body) {
         if (!body.has("value") || body.get("value").isJsonNull()) return false;
+        JsonObject values = new JsonObject();
+        if ("musicVolume".equals(key) || "uiVolume".equals(key)) {
+            try {
+                values.addProperty(key, clamp(body.get("value").getAsDouble()));
+            } catch (RuntimeException invalid) {
+                return false;
+            }
+        } else values.add(key, body.get("value"));
+        return applyBatch(values);
+    }
+
+    /** Check the complete local preference batch before writing any value. */
+    synchronized boolean validateBatch(JsonObject values) {
+        if (values == null || values.size() > 9) return false;
         try {
-            switch (key) {
-                case "musicVolume" -> musicVolume = clamp(body.get("value").getAsDouble());
-                case "uiVolume" -> uiVolume = clamp(body.get("value").getAsDouble());
-                case "musicEnabled" -> musicEnabled = body.get("value").getAsBoolean();
-                case "reducedMotion" -> reducedMotion = body.get("value").getAsBoolean();
-                case "effectsQuality" -> {
-                    String quality = body.get("value").getAsString();
-                    if (!Set.of("LOW", "MEDIUM", "HIGH").contains(quality)) return false;
-                    effectsQuality = quality;
+            for (var entry : values.entrySet()) {
+                if (!entry.getValue().isJsonPrimitive()) return false;
+                var value = entry.getValue().getAsJsonPrimitive();
+                switch (entry.getKey()) {
+                    case "musicVolume", "uiVolume" -> {
+                        if (!value.isNumber() || !Double.isFinite(value.getAsDouble())
+                                || value.getAsDouble() < 0 || value.getAsDouble() > 1) return false;
+                    }
+                    case "musicEnabled", "reducedMotion", "videoEnabled", "skinAnimationEnabled" -> {
+                        if (!value.isBoolean()) return false;
+                    }
+                    case "lobbyFrameRate" -> {
+                        if (!value.isNumber() || !validFrameRate(value.getAsBigDecimal().intValueExact())) return false;
+                    }
+                    case "effectsQuality" -> {
+                        if (!value.isString() || !Set.of("LOW", "MEDIUM", "HIGH").contains(value.getAsString())) return false;
+                    }
+                    default -> { return false; }
                 }
-                default -> { return false; }
             }
         } catch (RuntimeException badValue) {
             return false;
         }
+        return true;
+    }
+
+    synchronized boolean applyBatch(JsonObject values) {
+        if (!validateBatch(values)) return false;
+        for (var entry : values.entrySet()) {
+            var value = entry.getValue().getAsJsonPrimitive();
+            switch (entry.getKey()) {
+                case "musicVolume" -> musicVolume = value.getAsDouble();
+                case "uiVolume" -> uiVolume = value.getAsDouble();
+                case "musicEnabled" -> musicEnabled = value.getAsBoolean();
+                case "reducedMotion" -> reducedMotion = value.getAsBoolean();
+                case "videoEnabled" -> videoEnabled = value.getAsBoolean();
+                case "skinAnimationEnabled" -> skinAnimationEnabled = value.getAsBoolean();
+                case "lobbyFrameRate" -> lobbyFrameRate = value.getAsInt();
+                case "effectsQuality" -> effectsQuality = value.getAsString();
+                default -> throw new IllegalStateException("Unexpected validated setting");
+            }
+        }
+        if (values.size() == 0) return true;
         save();
         return true;
     }
@@ -90,6 +140,9 @@ final class LobbySettings {
         json.addProperty("musicEnabled", musicEnabled);
         json.addProperty("reducedMotion", reducedMotion);
         json.addProperty("effectsQuality", effectsQuality);
+        json.addProperty("lobbyFrameRate", lobbyFrameRate);
+        json.addProperty("videoEnabled", videoEnabled);
+        json.addProperty("skinAnimationEnabled", skinAnimationEnabled);
         return json;
     }
 
@@ -128,4 +181,5 @@ final class LobbySettings {
     private static String validMode(String mode) { return MODES.contains(mode) ? mode : "vanilla_end_game"; }
     private static String validTab(String tab) { return TABS.contains(tab) ? tab : "PLAY"; }
     private static String validQuality(String quality) { return Set.of("LOW", "MEDIUM", "HIGH").contains(quality) ? quality : "MEDIUM"; }
+    private static boolean validFrameRate(int value) { return Set.of(30, 45, 60, 90, 120).contains(value); }
 }
