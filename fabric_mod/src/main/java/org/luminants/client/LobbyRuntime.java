@@ -23,6 +23,7 @@ final class LobbyRuntime implements AutoCloseable {
     private final LobbySettings settings;
     private final Minecraft minecraft;
     private final MinecraftOptionsService nativeOptions;
+    private final FullscreenConfirmation fullscreenConfirmation = new FullscreenConfirmation(System::nanoTime);
     private final RealtimeClient realtime;
     private final User gameIdentity;
 
@@ -47,6 +48,7 @@ final class LobbyRuntime implements AutoCloseable {
     private volatile boolean verified;
     private volatile boolean closed;
     private volatile long updateVersion;
+    private long settingsRevision;
 
     LobbyRuntime(Minecraft minecraft) {
         this.minecraft = minecraft;
@@ -79,7 +81,61 @@ final class LobbyRuntime implements AutoCloseable {
 
     /** Called by LuminantsScreen on the game thread. Vanilla edits are reflected here. */
     void refreshNativeOptions() {
-        if (nativeOptions.refresh()) synchronized (lock) { updateVersion++; }
+        if (nativeOptions.refresh()) synchronized (lock) {
+            settingsRevision++;
+            updateVersion++;
+        }
+    }
+
+    /** Main-thread-only optimistic concurrency check for preference edits. */
+    long settingsRevision() {
+        refreshNativeOptions();
+        synchronized (lock) { return settingsRevision; }
+    }
+
+    boolean fullscreenConfirmationPending() { return fullscreenConfirmation.pending() != null; }
+
+    void tickFullscreenConfirmation() {
+        var pending = fullscreenConfirmation.pending();
+        if (pending == null) return;
+        if (nativeOptions.fullscreenValue() != pending.target() || fullscreenConfirmation.expired()) {
+            cancelFullscreenConfirmation();
+        }
+    }
+
+    boolean finishFullscreenConfirmation(long id, boolean keep) {
+        tickFullscreenConfirmation();
+        var pending = fullscreenConfirmation.take(id);
+        if (pending == null) return false;
+        if (keep) {
+            nativeOptions.save();
+            synchronized (lock) { updateVersion++; }
+            return true;
+        }
+        return restoreFullscreen(pending);
+    }
+
+    void cancelFullscreenConfirmation() {
+        var pending = fullscreenConfirmation.clear();
+        if (pending != null) restoreFullscreen(pending);
+    }
+
+    private boolean restoreFullscreen(FullscreenConfirmation.Pending pending) {
+        boolean ok = true;
+        if (nativeOptions.fullscreenValue() == pending.target()) {
+            JsonObject restore = new JsonObject();
+            restore.addProperty("fullscreen", pending.previous());
+            JsonObject previous = nativeOptions.snapshot();
+            ok = nativeOptions.apply(restore);
+            if (!previous.equals(nativeOptions.snapshot())) synchronized (lock) { settingsRevision++; }
+            if (!ok) System.getLogger(LobbyRuntime.class.getName()).log(System.Logger.Level.WARNING,
+                    "Could not restore provisional fullscreen mode");
+        } else {
+            // An external fullscreen toggle already replaced this trial.
+            refreshNativeOptions();
+        }
+        synchronized (lock) { updateVersion++; }
+        return ok;
     }
 
     void phase(String phase) {
@@ -272,6 +328,10 @@ final class LobbyRuntime implements AutoCloseable {
 
     long version() { return updateVersion; }
 
+    String loadingErrorMessage() {
+        synchronized (lock) { return errorMessage; }
+    }
+
     /** Called on the Minecraft thread. Network callbacks never grant access to game actions. */
     CompletableFuture<Boolean> action(JsonObject request) {
         if (closed || request == null || !request.has("type")) return CompletableFuture.completedFuture(false);
@@ -315,6 +375,7 @@ final class LobbyRuntime implements AutoCloseable {
                     return CompletableFuture.completedFuture(true);
                 }
                 case "applyOptions" -> {
+                    if (fullscreenConfirmationPending()) return CompletableFuture.completedFuture(false);
                     JsonObject nativeChanges = request.has("native") && request.get("native").isJsonObject()
                             ? request.getAsJsonObject("native").deepCopy() : null;
                     JsonObject lobbyChanges = request.has("lobby") && request.get("lobby").isJsonObject()
@@ -322,9 +383,23 @@ final class LobbyRuntime implements AutoCloseable {
                     if (nativeChanges == null || lobbyChanges == null
                             || !settings.validateBatch(lobbyChanges) || !nativeOptions.validate(nativeChanges))
                         return CompletableFuture.completedFuture(false);
-                    if (!nativeOptions.apply(nativeChanges)) return CompletableFuture.completedFuture(false);
-                    boolean ok = settings.applyBatch(lobbyChanges);
-                    if (ok) synchronized (lock) { updateVersion++; }
+                    JsonObject previousNative = nativeOptions.snapshot();
+                    JsonObject previousLobby = settings.asJson();
+                    boolean beforeFullscreen = nativeOptions.fullscreenValue();
+                    boolean provisional = nativeChanges.has("fullscreen")
+                            && nativeChanges.get("fullscreen").getAsBoolean() != beforeFullscreen;
+                    boolean ok = nativeOptions.apply(nativeChanges, provisional) && settings.applyBatch(lobbyChanges);
+                    boolean fullscreenChanged = nativeOptions.fullscreenValue() != beforeFullscreen;
+                    if (fullscreenChanged) {
+                        fullscreenConfirmation.start(beforeFullscreen, nativeOptions.fullscreenValue());
+                        if (!ok) cancelFullscreenConfirmation();
+                    }
+                    if (!previousNative.equals(nativeOptions.snapshot()) || !previousLobby.equals(settings.asJson())) {
+                        synchronized (lock) {
+                            settingsRevision++;
+                            updateVersion++;
+                        }
+                    }
                     return CompletableFuture.completedFuture(ok);
                 }
                 case "exit", "openLauncher" -> {
@@ -346,6 +421,9 @@ final class LobbyRuntime implements AutoCloseable {
             output.addProperty("authenticated", verified && "CONNECTED".equals(connection));
             output.addProperty("backendAvailable", verified && "CONNECTED".equals(connection));
             output.addProperty("version", updateVersion);
+            output.addProperty("settingsRevision", settingsRevision);
+            var confirmation = fullscreenConfirmation.pending();
+            output.add("fullscreenConfirmation", confirmation == null ? null : confirmation.asJson());
             if (errorCode != null || errorMessage != null) {
                 JsonObject error = new JsonObject();
                 if (errorCode != null) error.addProperty("code", errorCode);

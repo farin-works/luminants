@@ -4,10 +4,10 @@ import com.google.gson.JsonObject;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefPaintEvent;
 
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /** Screen-local telemetry. HTTP workers read snapshots without touching Minecraft or CEF. */
 final class LobbyPerformance {
@@ -19,7 +19,10 @@ final class LobbyPerformance {
     private volatile int minecraftFps;
     private volatile Double cefPaintFps;
     private volatile BrowserPaint browserPaint;
-    private volatile int targetFrameRate = TARGET_FRAME_RATE;
+    private record RateTarget(int rate) { }
+    private record ConfirmedRate(RateTarget target, int rate) { }
+    private record Retry(RateTarget target, long afterNanos) { }
+    private volatile RateTarget targetFrameRate = new RateTarget(TARGET_FRAME_RATE);
     private long lastSampleNanos;
     private long lastPaintCount;
 
@@ -46,10 +49,10 @@ final class LobbyPerformance {
             case 30, 45, 60, 90, 120 -> frameRate;
             default -> TARGET_FRAME_RATE;
         };
-        if (targetFrameRate == validated) return;
-        targetFrameRate = validated;
-        BrowserPaint paint = browserPaint;
-        if (paint != null) paint.confirmedFrameRate = null;
+        if (targetFrameRate.rate() == validated) return;
+        // Each change has a distinct identity, even 60 -> 90 -> 60. A
+        // delayed native readback must not confirm a superseded request.
+        targetFrameRate = new RateTarget(validated);
     }
 
     void detach() {
@@ -88,22 +91,25 @@ final class LobbyPerformance {
         json.addProperty("minecraftFps", minecraftFps);
         json.addProperty("cefPaintFps", cefPaintFps);
         BrowserPaint paint = browserPaint;
-        json.addProperty("browserTargetFrameLimit", targetFrameRate);
-        json.addProperty("browserFrameLimit", paint == null ? null : paint.confirmedFrameRate);
+        RateTarget target = targetFrameRate;
+        ConfirmedRate confirmed = paint == null ? null : paint.confirmedFrameRate;
+        json.addProperty("browserTargetFrameLimit", target.rate());
+        json.addProperty("browserFrameLimit", confirmed != null && confirmed.target() == target ? confirmed.rate() : null);
         json.addProperty("windowActive", windowActive);
         return json;
     }
 
     private static final class BrowserPaint {
         private final CefBrowser browser;
-        private final IntSupplier targetFrameRate;
+        private final Supplier<RateTarget> targetFrameRate;
         private final AtomicLong count = new AtomicLong();
-        private final AtomicInteger requestedFrameRate = new AtomicInteger();
+        private final AtomicReference<RateTarget> requestedFrameRate = new AtomicReference<>();
         private final Consumer<CefPaintEvent> listener = this::onPaint;
         private volatile boolean closed;
-        private volatile Integer confirmedFrameRate;
+        private volatile ConfirmedRate confirmedFrameRate;
+        private volatile Retry retry;
 
-        private BrowserPaint(CefBrowser browser, IntSupplier targetFrameRate) {
+        private BrowserPaint(CefBrowser browser, Supplier<RateTarget> targetFrameRate) {
             this.browser = browser;
             this.targetFrameRate = targetFrameRate;
         }
@@ -111,29 +117,36 @@ final class LobbyPerformance {
         private void onPaint(CefPaintEvent event) {
             if (closed || event.getPopup() || event.getDirtyRects().length == 0) return;
             count.incrementAndGet();
-            int desiredRate = targetFrameRate.getAsInt();
-            int previousRate = requestedFrameRate.getAndSet(desiredRate);
-            if (previousRate == desiredRate) return;
+            RateTarget target = targetFrameRate.get();
+            RateTarget previous = requestedFrameRate.get();
+            if (previous == target) return;
+            Retry scheduled = retry;
+            if (scheduled != null && scheduled.target() == target && System.nanoTime() - scheduled.afterNanos() < 0) return;
+            if (!requestedFrameRate.compareAndSet(previous, target)) return;
             // OnPaint proves that native creation has completed. This callback
             // is on CEF's UI thread; no JNI calls or future waits on Minecraft's
             // render thread, and no shared CefClient lifecycle handler to replace.
             try {
-                browser.setWindowlessFrameRate(desiredRate);
+                browser.setWindowlessFrameRate(target.rate());
                 browser.getWindowlessFrameRate().whenComplete((rate, failure) -> {
-                    if (closed || requestedFrameRate.get() != desiredRate
-                            || targetFrameRate.getAsInt() != desiredRate) return;
+                    if (closed || requestedFrameRate.get() != target || targetFrameRate.get() != target) return;
                     if (failure != null || rate == null || rate <= 0) {
-                        requestedFrameRate.compareAndSet(desiredRate, previousRate);
-                        LOGGER.log(System.Logger.Level.WARNING, "Could not confirm lobby Chromium frame rate", failure);
+                        failed(target, "Could not confirm lobby Chromium frame rate", failure);
                     } else {
-                        confirmedFrameRate = rate;
+                        confirmedFrameRate = new ConfirmedRate(target, rate);
                         LOGGER.log(System.Logger.Level.INFO, "Lobby Chromium windowless frame limit: " + rate);
                     }
                 });
             } catch (RuntimeException | LinkageError failure) {
-                requestedFrameRate.compareAndSet(desiredRate, previousRate);
-                LOGGER.log(System.Logger.Level.WARNING, "Could not set lobby Chromium frame rate", failure);
+                failed(target, "Could not set lobby Chromium frame rate", failure);
             }
+        }
+
+        private void failed(RateTarget target, String message, Throwable failure) {
+            // Native backends can fail permanently. Do not retry/log on every
+            // paint; a new target may still be requested immediately.
+            retry = new Retry(target, System.nanoTime() + SAMPLE_NANOS);
+            if (requestedFrameRate.compareAndSet(target, null)) LOGGER.log(System.Logger.Level.WARNING, message, failure);
         }
     }
 }

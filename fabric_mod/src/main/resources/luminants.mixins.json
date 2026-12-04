@@ -2,6 +2,6 @@
   "required": true,
   "package": "org.luminants.client.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["TitleScreenMixin", "MinecraftShutdownMixin", "FramerateLimitTrackerMixin", "McefClientAccessor"],
+  "client": ["TitleScreenMixin", "MinecraftShutdownMixin", "FramerateLimitTrackerMixin", "McefClientAccessor", "McefDragModifiersMixin"],
   "injectors": {"defaultRequire": 1}
 }

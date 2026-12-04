@@ -30,6 +30,7 @@ final class NativeUiBridge implements AutoCloseable {
     private static final int MAX_PENDING = 64;
     private static final Set<String> COMMANDS = Set.of(
             "state.get", "performance.get", "settings.get", "settings.apply", "settings.saveTab",
+            "settings.confirmFullscreen", "settings.revertFullscreen",
             "lobby.setMode", "lobby.setLeaderboardPage", "profile.setCountry",
             "profile.refresh", "backend.retry", "game.exit", "launcher.open"
     );
@@ -93,20 +94,10 @@ final class NativeUiBridge implements AutoCloseable {
         long version = runtime.version();
         if (sentVersion != version) {
             JsonObject next = runtime.snapshot();
-            JsonObject changes = new JsonObject();
-            for (var field : next.entrySet()) {
-                if (lastState == null || !field.getValue().equals(lastState.get(field.getKey())))
-                    changes.add(field.getKey(), field.getValue().deepCopy());
-            }
-            if (lastState != null) for (var field : lastState.entrySet()) {
-                if (!next.has(field.getKey())) changes.add(field.getKey(), JsonNull.INSTANCE);
-            }
-            JsonObject event = new JsonObject();
-            event.addProperty("version", version);
-            event.add("changes", changes);
+            JsonObject event = stateEvent(lastState, next);
             if (emit("state", event)) {
                 lastState = next;
-                sentVersion = version;
+                sentVersion = event.get("version").getAsLong();
             }
         }
         long now = System.nanoTime();
@@ -117,6 +108,23 @@ final class NativeUiBridge implements AutoCloseable {
             telemetry.addProperty("stateVersion", runtime.version());
             if (emit("performance", telemetry)) lastPerformanceEvent = now;
         }
+    }
+
+    static JsonObject stateEvent(JsonObject previous, JsonObject next) {
+        JsonObject changes = new JsonObject();
+        for (var field : next.entrySet()) {
+            if (previous == null || !field.getValue().equals(previous.get(field.getKey())))
+                changes.add(field.getKey(), field.getValue().deepCopy());
+        }
+        if (previous != null) for (var field : previous.entrySet()) {
+            if (!next.has(field.getKey())) changes.add(field.getKey(), JsonNull.INSTANCE);
+        }
+        JsonObject event = new JsonObject();
+        // Network callbacks can advance the runtime revision between tick's
+        // cheap version check and snapshot(). Label the actual snapshot.
+        event.addProperty("version", next.get("version").getAsLong());
+        event.add("changes", changes);
+        return event;
     }
 
     private JsonObject snapshot() {
@@ -196,7 +204,9 @@ final class NativeUiBridge implements AutoCloseable {
     }
 
     private CompletableFuture<JsonObject> dispatch(String command, JsonObject args) {
+        runtime.tickFullscreenConfirmation();
         if ("state.get".equals(command) || "settings.get".equals(command)) {
+            runtime.refreshNativeOptions();
             return CompletableFuture.completedFuture(success(snapshot()));
         }
         if ("performance.get".equals(command)) {
@@ -206,9 +216,25 @@ final class NativeUiBridge implements AutoCloseable {
         JsonObject action = new JsonObject();
         switch (command) {
             case "settings.apply" -> {
+                if (runtime.fullscreenConfirmationPending())
+                    return CompletableFuture.completedFuture(error("FULLSCREEN_CONFIRMATION_PENDING", "Сначала подтвердите режим экрана."));
+                long actual = runtime.settingsRevision();
+                if (args.has("expectedRevision")) {
+                    Long expected = parseSettingsRevision(args.get("expectedRevision"));
+                    if (expected == null)
+                        return CompletableFuture.completedFuture(error("VALIDATION_ERROR", "Некорректная ревизия настроек."));
+                    if (expected != actual)
+                        return CompletableFuture.completedFuture(error("STALE_SETTINGS", "Настройки изменились. Обновите значения перед применением."));
+                }
                 action.addProperty("type", "applyOptions");
                 if (args.has("native")) action.add("native", args.get("native").deepCopy());
                 if (args.has("lobby")) action.add("lobby", args.get("lobby").deepCopy());
+            }
+            case "settings.confirmFullscreen", "settings.revertFullscreen" -> {
+                Long id = parseSettingsRevision(args.get("id"));
+                boolean ok = id != null && runtime.finishFullscreenConfirmation(id, "settings.confirmFullscreen".equals(command));
+                return CompletableFuture.completedFuture(ok ? success(snapshot())
+                        : error("STALE_FULLSCREEN_CONFIRMATION", "Режим экрана уже изменился или истекло время подтверждения."));
             }
             case "settings.saveTab" -> {
                 action.addProperty("type", "setTab");
@@ -235,6 +261,16 @@ final class NativeUiBridge implements AutoCloseable {
         return runtime.action(action).thenApply(applied -> applied
                 ? success(snapshot())
                 : error("VALIDATION_ERROR", "Команда отклонена. Проверьте параметры."));
+    }
+
+    static Long parseSettingsRevision(com.google.gson.JsonElement value) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) return null;
+        try {
+            long revision = value.getAsBigDecimal().longValueExact();
+            return revision >= 0 ? revision : null;
+        } catch (RuntimeException invalid) {
+            return null;
+        }
     }
 
     private final class RouterHandler extends CefMessageRouterHandlerAdapter {
@@ -303,7 +339,12 @@ final class NativeUiBridge implements AutoCloseable {
                     // The browser may have closed while Chromium dispatched the response.
                 }
             });
-            Minecraft.getInstance().execute(() -> {
+            if (closed.get()) {
+                response.cancel(false);
+                return true;
+            }
+            try {
+                Minecraft.getInstance().execute(() -> {
                 if (closed.get() || response.isCancelled()) return;
                 try {
                     CefFrame currentFrame = caller.getMainFrame();
@@ -318,7 +359,10 @@ final class NativeUiBridge implements AutoCloseable {
                 } catch (RuntimeException | LinkageError failure) {
                     response.completeExceptionally(failure);
                 }
-            });
+                });
+            } catch (RuntimeException | LinkageError failure) {
+                response.completeExceptionally(failure);
+            }
             return true;
         }
 

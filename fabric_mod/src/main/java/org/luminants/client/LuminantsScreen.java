@@ -8,7 +8,6 @@ import net.dimaskama.mcef.api.MCEFBrowser;
 import org.luminants.client.mixin.McefClientAccessor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.render.TextureSetup;
@@ -16,6 +15,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.state.gui.BlitRenderState;
 import net.minecraft.network.chat.Component;
@@ -45,6 +45,11 @@ public final class LuminantsScreen extends Screen {
     private long nextDocumentLoadNanos;
     private long browserCreatedNanos;
     private boolean ipcReadyReported;
+    private long lastOptionsRefreshNanos;
+    private int browserWidth, browserHeight;
+    private boolean browserFocused;
+    private MouseButtonInfo pressedMouseButton;
+    private double lastMouseX, lastMouseY;
 
     LuminantsScreen(LobbyRuntime runtime) {
         super(Component.literal("Luminants"));
@@ -55,6 +60,10 @@ public final class LuminantsScreen extends Screen {
     protected void init() {
         if (disposed) return;
         samplePerformance();
+        if (lastOptionsRefreshNanos == 0) {
+            runtime.refreshNativeOptions();
+            lastOptionsRefreshNanos = System.nanoTime();
+        }
         if (localUi == null) {
             try {
                 localUi = new LocalUiServer(runtime);
@@ -64,8 +73,8 @@ public final class LuminantsScreen extends Screen {
             }
         }
         if (browser != null) {
-            browser.resize(physicalWidth(), physicalHeight());
-            browser.setFocus(true);
+            resizeBrowser(browser);
+            syncBrowserFocus();
             return;
         }
         if (browserInitializationPending) return;
@@ -89,8 +98,9 @@ public final class LuminantsScreen extends Screen {
                         created = api.createBrowser("about:blank", false);
                         nativeUi.attachBrowser(created.getCefBrowser());
                         performance.attach(created.getCefBrowser(), System.nanoTime());
-                        created.resize(physicalWidth(), physicalHeight());
-                        created.setFocus(true);
+                        resizeBrowser(created);
+                        created.setFocus(performance.windowActive());
+                        browserFocused = performance.windowActive();
                         browser = created;
                         browserCreatedNanos = System.nanoTime();
                         // The MCEF wrapper calls createImmediately(), but CEF creates
@@ -122,7 +132,13 @@ public final class LuminantsScreen extends Screen {
     @Override
     public void tick() {
         samplePerformance();
-        runtime.refreshNativeOptions();
+        syncBrowserFocus();
+        runtime.tickFullscreenConfirmation();
+        long now = System.nanoTime();
+        if (now - lastOptionsRefreshNanos >= 1_000_000_000L) {
+            runtime.refreshNativeOptions();
+            lastOptionsRefreshNanos = now;
+        }
         loadOwnedDocument();
         if (nativeUi != null) nativeUi.tick();
     }
@@ -226,11 +242,9 @@ public final class LuminantsScreen extends Screen {
         graphics.centeredText(font,
                 initializationError == null ? browserStage : initializationError,
                 width / 2, height / 2 + 6, initializationError == null ? 0xFFB8BEC8 : 0xFFFF516E);
-        JsonObject status = runtime.snapshot();
-        if (initializationError == null && status.has("error") && status.get("error").isJsonObject()) {
-            JsonObject problem = status.getAsJsonObject("error");
-            String explanation = LobbyRuntime.jsonString(problem, "message");
-            if (!explanation.isBlank()) {
+        if (initializationError == null) {
+            String explanation = runtime.loadingErrorMessage();
+            if (explanation != null && !explanation.isBlank()) {
                 graphics.centeredText(font, explanation, width / 2, height / 2 + 27, 0xFFFF516E);
             }
         }
@@ -246,6 +260,7 @@ public final class LuminantsScreen extends Screen {
     public void removed() {
         if (disposed) return;
         disposed = true;
+        runtime.cancelFullscreenConfirmation();
         MCEFBrowser closingBrowser = browser;
         browser = null;
         LocalUiServer closingUi = localUi;
@@ -265,22 +280,41 @@ public final class LuminantsScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
-        if (browser != null) browser.onMouseClicked(physical(event), doubled);
+        rememberPointer(event.x(), event.y());
+        // MCEF maps unsupported GLFW buttons to AWT LEFT. Never let mouse
+        // back/forward buttons become phantom clicks. MCEF tracks one drag.
+        if (inputReady() && supportedMouseButton(event.button()) && pressedMouseButton == null) {
+            pressedMouseButton = event.buttonInfo();
+            browser.onMouseClicked(physical(event), doubled);
+        }
         return true;
     }
 
     @Override public boolean mouseReleased(MouseButtonEvent event) {
-        if (browser != null) browser.onMouseReleased(physical(event));
+        rememberPointer(event.x(), event.y());
+        if (browser != null && pressedMouseButton != null && event.button() == pressedMouseButton.button()) {
+            pressedMouseButton = null;
+            browser.onMouseReleased(physical(event));
+        }
         return true;
     }
 
     @Override public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (browser != null) browser.onMouseScrolled((int) (mouseX * xScale()), (int) (mouseY * yScale()), verticalAmount);
+        rememberPointer(mouseX, mouseY);
+        if (inputReady() && verticalAmount != 0) browser.onMouseScrolled(physicalX(mouseX), physicalY(mouseY), verticalAmount);
         return true;
     }
 
     @Override public void mouseMoved(double x, double y) {
-        if (browser != null) browser.onMouseMoved((int) (x * xScale()), (int) (y * yScale()));
+        rememberPointer(x, y);
+        if (inputReady()) browser.onMouseMoved(physicalX(x), physicalY(y));
+    }
+
+    @Override public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
+        // MouseHandler 26.2 already calls mouseMoved with the same sample
+        // before mouseDragged. MCEF converts that move to MOUSE_DRAGGED
+        // while a button is down; forwarding twice duplicates pointer events.
+        return true;
     }
 
     // Minecraft Screen.width/height and mouse coordinates use GUI-scaled
@@ -295,30 +329,65 @@ public final class LuminantsScreen extends Screen {
         return Math.max(1, Minecraft.getInstance().getWindow().getHeight());
     }
 
-    private double xScale() {
-        return physicalWidth() / (double) Math.max(1, width);
+    private void resizeBrowser(MCEFBrowser target) {
+        int nextWidth = physicalWidth(), nextHeight = physicalHeight();
+        if (browserWidth == nextWidth && browserHeight == nextHeight) return;
+        target.resize(nextWidth, nextHeight);
+        browserWidth = nextWidth;
+        browserHeight = nextHeight;
     }
 
-    private double yScale() {
-        return physicalHeight() / (double) Math.max(1, height);
+    static int physicalCoordinate(double coordinate, int guiExtent, int physicalExtent) {
+        // Preserve negative edge coordinates as outside the browser.
+        return (int) Math.floor(coordinate * physicalExtent / Math.max(1, guiExtent));
     }
+
+    static boolean supportedMouseButton(int button) { return button >= 0 && button <= 2; }
+
+    private int physicalX(double x) { return physicalCoordinate(x, width, browserWidth); }
+    private int physicalY(double y) { return physicalCoordinate(y, height, browserHeight); }
 
     private MouseButtonEvent physical(MouseButtonEvent event) {
-        return new MouseButtonEvent(event.x() * xScale(), event.y() * yScale(), event.buttonInfo());
+        return new MouseButtonEvent(physicalX(event.x()), physicalY(event.y()), event.buttonInfo());
+    }
+
+    private void rememberPointer(double x, double y) {
+        lastMouseX = x;
+        lastMouseY = y;
+    }
+
+    private boolean inputReady() {
+        return browser != null && browserFocused && initializationError == null && nativeUi != null && nativeUi.initialSnapshotReceived();
+    }
+
+    private void syncBrowserFocus() {
+        if (browser == null) return;
+        boolean active = performance.windowActive();
+        if (active == browserFocused) return;
+        if (!active && pressedMouseButton != null) {
+            int button = pressedMouseButton.button();
+            pressedMouseButton = null;
+            // A focus transition may swallow the physical release. Clear
+            // MCEF's pressed-button state and Chromium pointer capture.
+            browser.onMouseReleased(physical(new MouseButtonEvent(lastMouseX, lastMouseY,
+                    new MouseButtonInfo(button, 0))));
+        }
+        browser.setFocus(active);
+        browserFocused = active;
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
-        if (browser != null) browser.onKeyPressed(event);
+        if (inputReady()) browser.onKeyPressed(event);
         return true;
     }
 
     @Override public boolean keyReleased(KeyEvent event) {
-        if (browser != null) browser.onKeyReleased(event);
+        if (inputReady()) browser.onKeyReleased(event);
         return true;
     }
 
     @Override public boolean charTyped(CharacterEvent event) {
-        if (browser != null) browser.onCharTyped(event);
+        if (inputReady()) browser.onCharTyped(event);
         return true;
     }
 

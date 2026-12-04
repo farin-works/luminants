@@ -1,6 +1,8 @@
 package org.luminants.client;
 
 import org.junit.jupiter.api.Test;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 import java.net.URI;
 
@@ -25,8 +27,34 @@ class NativeUiBridgeTest {
         assertTrue(NativeUiBridge.allowedCommand("settings.apply"));
         assertTrue(NativeUiBridge.allowedCommand("state.get"));
         assertTrue(NativeUiBridge.allowedCommand("game.exit"));
+        assertTrue(NativeUiBridge.allowedCommand("settings.confirmFullscreen"));
+        assertTrue(NativeUiBridge.allowedCommand("settings.revertFullscreen"));
         assertFalse(NativeUiBridge.allowedCommand("process.execute"));
         assertFalse(NativeUiBridge.allowedCommand("filesystem.read"));
         assertFalse(NativeUiBridge.allowedCommand("queue.join"));
+    }
+
+    @Test void statePatchUsesActualSnapshotVersionAndMarksRemovedFields() {
+        JsonObject previous = new JsonObject();
+        previous.addProperty("version", 8);
+        previous.addProperty("phase", "READY");
+        previous.addProperty("error", "old");
+        JsonObject next = new JsonObject();
+        next.addProperty("version", 11);
+        next.addProperty("phase", "READY");
+        JsonObject event = NativeUiBridge.stateEvent(previous, next);
+        assertEquals(11, event.get("version").getAsLong());
+        var changes = event.getAsJsonObject("changes");
+        assertFalse(changes.has("phase"));
+        assertTrue(changes.get("error").isJsonNull());
+    }
+
+    @Test void settingsRevisionsRequireExactNonNegativeIntegers() {
+        assertEquals(0L, NativeUiBridge.parseSettingsRevision(new JsonPrimitive(0)));
+        assertEquals(123L, NativeUiBridge.parseSettingsRevision(new JsonPrimitive(123)));
+        assertNull(NativeUiBridge.parseSettingsRevision(new JsonPrimitive(-1)));
+        assertNull(NativeUiBridge.parseSettingsRevision(new JsonPrimitive(1.5)));
+        assertNull(NativeUiBridge.parseSettingsRevision(new JsonPrimitive("123")));
+        assertNull(NativeUiBridge.parseSettingsRevision(new JsonPrimitive(true)));
     }
 }

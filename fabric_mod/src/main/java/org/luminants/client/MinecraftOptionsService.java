@@ -14,6 +14,7 @@ import net.minecraft.sounds.SoundSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The client thread alone reads/writes Minecraft Options. IPC requests consume
@@ -23,7 +24,8 @@ final class MinecraftOptionsService {
     private record Def(String key, String section, String label, String kind,
                        double min, double max, double step, Object defaultValue,
                        List<String> choices, boolean restart) { }
-    private record Update(OptionInstance<Object> instance, Object value) { }
+    private record Update(String key, OptionInstance<Object> instance, Object value) { }
+    record Bounds(double min, double max) { }
 
     private static Def bool(String key, String section, String label, boolean defaultValue) {
         return new Def(key, section, label, "boolean", 0, 1, 1, defaultValue, List.of(), false);
@@ -85,7 +87,7 @@ final class MinecraftOptionsService {
         return current.deepCopy();
     }
 
-    // Called only on Minecraft's client thread (once per UI tick and after apply).
+    // Called only on Minecraft's client thread (periodically and around apply).
     boolean refresh() {
         Options options = minecraft.options;
         JsonObject fields = new JsonObject();
@@ -106,13 +108,9 @@ final class MinecraftOptionsService {
                 for (String choice : def.choices) choices.add(choice);
                 field.add("choices", choices);
             } else if (!"boolean".equals(def.kind)) {
-                double min = def.min, max = def.max;
-                if (instance.values() instanceof OptionInstance.IntRangeBase range) {
-                    min = range.minInclusive();
-                    max = range.maxInclusive();
-                }
-                field.addProperty("min", min);
-                field.addProperty("max", max);
+                Bounds bounds = bounds(def, instance);
+                field.addProperty("min", bounds.min());
+                field.addProperty("max", bounds.max());
                 field.addProperty("step", def.step);
             }
             fields.add(def.key, field);
@@ -120,7 +118,7 @@ final class MinecraftOptionsService {
         JsonObject next = new JsonObject();
         next.add("fields", fields);
         boolean changed = !next.equals(current);
-        current = next;
+        if (changed) current = next;
         return changed;
     }
 
@@ -133,29 +131,36 @@ final class MinecraftOptionsService {
 
     /** Entire batch is type/range checked before the first OptionInstance.set(). */
     boolean apply(JsonObject requested) {
-        if (requested == null || requested.size() > DEFINITIONS.size()) return false;
+        return apply(requested, false);
+    }
+
+    boolean fullscreenValue() { return minecraft.options.fullscreen().get(); }
+
+    void save() { minecraft.options.save(); }
+
+    boolean apply(JsonObject requested, boolean provisionalFullscreen) {
         Options options = minecraft.options;
-        List<Update> updates = new ArrayList<>();
-        for (var entry : requested.entrySet()) {
-            Def def = BY_KEY.get(entry.getKey());
-            if (def == null) return false;
-            OptionInstance<?> option = option(options, def.key);
-            if (option == null) return false;
-            Object value;
-            try {
-                value = parseValue(def, entry.getValue());
-            } catch (RuntimeException invalid) {
-                return false;
-            }
-            if (value == null) return false;
-            @SuppressWarnings("unchecked")
-            OptionInstance<Object> typed = (OptionInstance<Object>) option;
-            if (typed.values().validateValue(value).isEmpty()) return false;
-            updates.add(new Update(typed, value));
-        }
+        List<Update> updates = validatedUpdates(requested);
+        if (updates == null) return false;
         try {
-            for (Update update : updates) update.instance.set(update.value);
-            if (!updates.isEmpty()) options.save();
+            boolean changed = false;
+            for (Update update : updates) {
+                // Presets invoke vanilla callbacks which change other options;
+                // explicit overrides must run after the preset, regardless of
+                // incoming JSON insertion order. Recheck after those callbacks.
+                if (Objects.equals(update.instance.get(), update.value)) continue;
+                if (provisionalFullscreen && "fullscreen".equals(update.key)) {
+                    // Persist unrelated options before toggling the provisional
+                    // mode. The fullscreen value itself is saved only on confirm.
+                    if (changed) options.save();
+                    changed = false;
+                    update.instance.set(update.value);
+                    continue;
+                }
+                update.instance.set(update.value);
+                changed = true;
+            }
+            if (changed) options.save();
             refresh();
             return true;
         } catch (RuntimeException failure) {
@@ -167,25 +172,51 @@ final class MinecraftOptionsService {
     }
 
     boolean validate(JsonObject requested) {
-        if (requested == null || requested.size() > DEFINITIONS.size()) return false;
-        Options options = minecraft.options;
-        for (var entry : requested.entrySet()) {
-            Def def = BY_KEY.get(entry.getKey());
-            if (def == null) return false;
-            OptionInstance<?> option = option(options, def.key);
-            if (option == null) return false;
-            Object value;
-            try { value = parseValue(def, entry.getValue()); }
-            catch (RuntimeException invalid) { return false; }
-            if (value == null) return false;
-            @SuppressWarnings("unchecked")
-            OptionInstance<Object> typed = (OptionInstance<Object>) option;
-            if (typed.values().validateValue(value).isEmpty()) return false;
-        }
-        return true;
+        return validatedUpdates(requested) != null;
     }
 
-    private static Object parseValue(Def def, JsonElement json) {
+    private List<Update> validatedUpdates(JsonObject requested) {
+        if (requested == null || requested.size() > DEFINITIONS.size()) return null;
+        Options options = minecraft.options;
+        List<Update> updates = new ArrayList<>();
+        for (var entry : requested.entrySet()) {
+            Def def = BY_KEY.get(entry.getKey());
+            if (def == null) return null;
+            OptionInstance<?> option = option(options, def.key);
+            if (option == null) return null;
+            Object value;
+            try { value = parseValue(def, entry.getValue(), bounds(def, option)); }
+            catch (RuntimeException invalid) { return null; }
+            if (value == null) return null;
+            @SuppressWarnings("unchecked")
+            OptionInstance<Object> typed = (OptionInstance<Object>) option;
+            // Minecraft's clamping/quantizing value sets may return a different
+            // accepted value rather than an empty Optional. Reject that change
+            // instead of reporting a successful setting that was never applied.
+            if (!typed.values().validateValue(value).filter(value::equals).isPresent()) return null;
+            updates.add(new Update(def.key, typed, value));
+        }
+        updates.sort(java.util.Comparator.comparingInt(update -> applyPriority(update.key)));
+        return updates;
+    }
+
+    static int applyPriority(String key) {
+        // Fullscreen can change GUI scale bounds and resize the browser.
+        return "graphicsPreset".equals(key) ? 0 : "fullscreen".equals(key) ? 2 : 1;
+    }
+
+    private static Bounds bounds(Def def, OptionInstance<?> instance) {
+        if (instance.values() instanceof OptionInstance.IntRangeBase range)
+            return new Bounds(range.minInclusive(), range.maxInclusive());
+        return new Bounds(def.min, def.max);
+    }
+
+    static Object parseValue(String key, JsonElement json, Bounds bounds) {
+        Def def = BY_KEY.get(key);
+        return def == null ? null : parseValue(def, json, bounds);
+    }
+
+    private static Object parseValue(Def def, JsonElement json, Bounds bounds) {
         if (json == null || !json.isJsonPrimitive()) return null;
         JsonPrimitive primitive = json.getAsJsonPrimitive();
         return switch (def.kind) {
@@ -193,12 +224,12 @@ final class MinecraftOptionsService {
             case "integer" -> {
                 if (!primitive.isNumber()) yield null;
                 int value = primitive.getAsBigDecimal().intValueExact();
-                yield value >= def.min && value <= def.max ? value : null;
+                yield value >= bounds.min() && value <= bounds.max() ? value : null;
             }
             case "number" -> {
                 if (!primitive.isNumber()) yield null;
                 double value = primitive.getAsDouble();
-                yield Double.isFinite(value) && value >= def.min && value <= def.max ? value : null;
+                yield Double.isFinite(value) && value >= bounds.min() && value <= bounds.max() ? value : null;
             }
             case "select" -> {
                 if (!primitive.isString() || !def.choices.contains(primitive.getAsString())) yield null;
