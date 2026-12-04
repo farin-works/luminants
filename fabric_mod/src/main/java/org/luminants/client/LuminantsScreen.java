@@ -89,16 +89,25 @@ public final class LuminantsScreen extends Screen {
                         return;
                     }
                     MCEFBrowser created = null;
+                    String setupStage = "IPC_CLIENT";
                     try {
                         // MCEF calls createImmediately() before returning a browser.
                         // Install the message router on its shared client BEFORE
                         // creating that browser, so the renderer gets luminantsQuery.
-                        nativeUi = new NativeUiBridge(
-                                ((McefClientAccessor) api).luminants$getCefClient(), localUi, runtime, performance);
+                        var cefClient = ((McefClientAccessor) api).luminants$getCefClient();
+                        if (cefClient == null) throw new IllegalStateException("MCEF returned a null CefClient");
+                        setupStage = "IPC_ROUTER";
+                        nativeUi = new NativeUiBridge(cefClient, localUi, runtime, performance);
+                        setupStage = "BROWSER_CREATE";
                         created = api.createBrowser("about:blank", false);
+                        if (created == null) throw new IllegalStateException("MCEF returned a null browser");
+                        setupStage = "BROWSER_BIND";
                         nativeUi.attachBrowser(created.getCefBrowser());
+                        setupStage = "PAINT_LISTENER";
                         performance.attach(created.getCefBrowser(), System.nanoTime());
+                        setupStage = "BROWSER_RESIZE";
                         resizeBrowser(created);
+                        setupStage = "BROWSER_FOCUS";
                         created.setFocus(performance.windowActive());
                         browserFocused = performance.windowActive();
                         browser = created;
@@ -108,7 +117,12 @@ public final class LuminantsScreen extends Screen {
                         // callback is a no-op. Navigate from tick once it has an ID.
                         LOGGER.info("Luminants MCEF browser created; awaiting native document");
                     } catch (RuntimeException | LinkageError failed) {
-                        LOGGER.warn("Luminants MCEF browser setup failed: {}", failed.getClass().getSimpleName());
+                        // A generic error screen hid whether the failure was in
+                        // the accessor, JCEF router, browser creation or resize.
+                        // Include the whole cause once in the log and a stable
+                        // stage code on-screen so even a screenshot is useful.
+                        LOGGER.error("Luminants MCEF browser setup failed at {} ({}): {}",
+                                setupStage, failed.getClass().getName(), failed.getMessage(), failed);
                         performance.detach();
                         if (nativeUi != null) {
                             try { nativeUi.close(); }
@@ -123,7 +137,7 @@ public final class LuminantsScreen extends Screen {
                             }
                         }
                         browser = null;
-                        initializationError = "Встроенный браузер недоступен.";
+                        initializationError = "Встроенный браузер недоступен (" + setupStage + ").";
                     }
                 })
         );
