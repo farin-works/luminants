@@ -192,7 +192,7 @@ export type AccountResult =
   | { ok: true; account: AccountView }
   | { ok: false; error: string; requiresTotp: boolean };
 
-type AccountCommand = 'get_account_state' | 'login_ely' | 'complete_onboarding' | 'update_country' | 'logout_ely';
+type AccountCommand = 'oauth_start' | 'get_account_state' | 'login_ely' | 'complete_onboarding' | 'update_country' | 'logout_ely';
 
 type RecordLike = Record<string, unknown>;
 type ActionName =
@@ -343,6 +343,7 @@ export function useLauncher() {
   const [account, setAccount] = useState<AccountView | null>(null);
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountPending, setAccountPending] = useState<AccountCommand | null>(null);
+  const [oauthStage, setOauthStage] = useState('OAUTH_INITIALIZING');
   const [accountError, setAccountError] = useState<string | null>(null);
   const [initializing, setInitializing] = useState(runningInTauri);
   const [connected, setConnected] = useState(false);
@@ -392,6 +393,22 @@ export function useLauncher() {
       setAccountPending(null);
     }
   }, []);
+
+  useEffect(() => {
+    if (!runningInTauri) return;
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    void listen<string>('oauth-stage', event => {
+      if (!disposed && ['OAUTH_INITIALIZING', 'OAUTH_WAITING_BROWSER', 'OAUTH_EXCHANGING_CODE', 'VERIFYING_SESSION'].includes(event.payload)) setOauthStage(event.payload);
+    }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+  const loginOAuth = useCallback(() => {
+    setOauthStage('OAUTH_INITIALIZING');
+    return runAccountCommand('oauth_start');
+  }, [runAccountCommand]);
+  const cancelOAuth = useCallback(() => invoke<void>('oauth_cancel'), []);
+  const reopenOAuth = useCallback(() => invoke<void>('oauth_reopen'), []);
 
   const refreshAccount = useCallback(() => runAccountCommand('get_account_state'), [runAccountCommand]);
   const loginEly = useCallback((username: string, password: string, totp?: string) =>
@@ -557,5 +574,6 @@ export function useLauncher() {
     runAction, runUtility,
     account, accountLoading, accountPending, accountError,
     refreshAccount, loginEly, completeOnboarding, updateCountry, logoutEly,
+    oauthStage, loginOAuth, cancelOAuth, reopenOAuth,
   };
 }

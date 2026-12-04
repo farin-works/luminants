@@ -93,3 +93,11 @@
 .launcher-account-greeting > span:first-child { font-size: 24px; }
 @media (max-width: 700px) { .launcher-account-greeting { left: 22px; top: 86px; font-size: 12px; padding: 8px 10px; } }
 @media (prefers-reduced-motion: reduce) { .auth-submit { transition: none; } }
+
+.auth-secondary { background: var(--lm-surface-soft); color: var(--lm-fg); border-color: var(--lm-stroke-strong); }
+.auth-secondary:enabled:hover { background: var(--lm-surface-hover); }
+.auth-oauth-wait { align-items: center; padding: var(--lm-space-4) 0; text-align: center; }
+.auth-oauth-wait .auth-submit { width: 100%; }
+.auth-oauth-spinner { animation: lm-oauth-spin 1s linear infinite; color: var(--lm-accent); }
+@keyframes lm-oauth-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .auth-oauth-spinner { animation: none; } }
