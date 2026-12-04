@@ -1,6 +1,6 @@
 # Luminants Launcher — verification and release acceptance
 
-The current architecture uses **direct Ely.by Yggdrasil** authentication from Rust. Minecraft 26.2, Fabric Loader 0.20.1 and Java 25 are installed and integrity-checked separately from authorization. `Luminants Backend` is not contacted to register, authenticate, refresh or launch an account. Competitive features are outside the launcher's responsibility.
+The current architecture uses **direct Ely.by OAuth 2.0 (Authorization Code + PKCE S256)** from Rust, with Yggdrasil as a password/TOTP fallback. The registered public desktop client ID is `Luminants`. Minecraft 26.2, Fabric Loader 0.20.1 and Java 25 are installed and integrity-checked separately from authorization. `Luminants Backend` is not contacted to register, authenticate, refresh or launch an account. Competitive features are outside the launcher's responsibility.
 
 ## Automated checks
 
@@ -20,10 +20,19 @@ pnpm tauri build --debug --no-bundle
 
 The pinned `authlib-injector` is **v1.2.8, build 56**, fetched from the author's HTTPS artifact service **during installation or repair, regardless of Ely.by login state**, with SHA-256 `9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10`. The published manifest and a real downloaded archive independently matched this digest on 29 November 2026. A game install is not READY until both managed game files and `cache/authlib-injector-1.2.8.jar` pass verification. An existing installation without the JAR automatically repairs on startup; damaged or missing JARs detected at Play require Repair. Game launch performs an **offline-only** checksum verification of the cached JAR and must not download it. The jar is passed as `-javaagent:<verified-path>=ely.by`; no library in the installed Minecraft client is patched. This does not promise offline Minecraft launch: Mojang metadata and Ely.by session validation still involve network requests. Upstream references: [Ely.by launcher auth](https://docs.ely.by/ru/minecraft-auth.html), [Ely.by authlib-injector](https://docs.ely.by/ru/authlib-injector.html), [pinned agent release](https://github.com/yushijinhun/authlib-injector/releases/tag/v1.2.8).
 
+## OAuth provider contract
+
+Live discovery was checked on 4 December 2026 at `https://account.ely.by/.well-known/oauth-authorization-server`. It advertises S256, authorization code and refresh grants, and `none` for token/revocation client authentication. The registered application must be a desktop public client. The authorization URL is `https://account.ely.by/oauth2/v1`; token and revocation URLs are `/api/oauth2/v1/token` and `/api/oauth2/v1/revoke` on the same HTTPS origin. The profile endpoint is `/api/account/v1/info`. No email scope is requested. The current upstream refresh grant supports non-expiring access tokens used as refresh tokens when `offline_access` is granted; the launcher also handles explicit expiry and rotated refresh tokens. Credentials are stored only in OS keyring records. The listener accepts one validated callback, checks the issuer, state, path and host, and closes on completion or after a five-minute timeout.
+
+References: [Ely.by OAuth documentation](https://docs.ely.by/en/oauth.html), [provider discovery](https://account.ely.by/.well-known/oauth-authorization-server), [upstream OAuth refresh implementation](https://github.com/elyby/accounts/blob/master/common/components/OAuth2/Grants/RefreshTokenGrant.php). Public metadata and mock tests do not prove that the specific registered client can complete a real login.
+
 ## Real-account acceptance checklist
 
 An automated test using a mocked Ely.by response cannot prove that an account or Minecraft works. Complete these checks on **both Windows x64 and Linux x86_64** before releasing the launcher:
 
+- [ ] OAuth: choose “Войти через Ely.by”, confirm the system browser opens the registered `Luminants` application, authorize it, and verify the loopback callback completes login and onboarding.
+- [ ] OAuth: cancel, reopen the browser, retry after timeout, restart to restore the account, and revoke the session from Ely.by; verify the launcher rejects revoked credentials.
+- [ ] OAuth: launch the managed Minecraft installation and confirm that an Ely.by online-mode server accepts the authenticated UUID.
 - [ ] First login with an actual Ely.by account and a correct password. Confirm public nickname and UUID match the selected profile.
 - [ ] Incorrect password: clear error, no authorization or secret persistence.
 - [ ] Protected account prompts for TOTP and accepts a valid six-digit code; invalid code remains unverified.
