@@ -59,6 +59,10 @@ class LocalUiSecurityTest {
             assertEquals(200, home.statusCode());
             assertTrue(home.body().contains("Luminants"));
             assertTrue(home.headers().firstValue("Set-Cookie").orElse("").startsWith("lm_ui="));
+            var directIndex = http.send(HttpRequest.newBuilder(root.resolve("/index.html")).GET().build(),
+                    HttpResponse.BodyHandlers.discarding());
+            assertEquals(200, directIndex.statusCode());
+            assertTrue(directIndex.headers().firstValue("Set-Cookie").orElse("").startsWith("lm_ui="));
             for (String path : new String[]{"/api/state", "/api/perf"}) {
                 var response = http.send(HttpRequest.newBuilder(root.resolve(path)).GET().build(),
                         HttpResponse.BodyHandlers.discarding());

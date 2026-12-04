@@ -118,7 +118,7 @@ final class LocalUiServer implements AutoCloseable {
                 reply(exchange, 405, "text/plain", new byte[0]);
                 return;
             }
-            if (path.equals("/")) {
+            if (path.equals("/") || path.equals("/index.html")) {
                 headers.add("Set-Cookie", cookie + "; Path=/; HttpOnly; SameSite=Strict");
                 path = "/index.html";
             }

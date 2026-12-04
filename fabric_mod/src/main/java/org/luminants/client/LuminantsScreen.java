@@ -26,6 +26,9 @@ import java.util.concurrent.CompletionException;
  * presentation and pointer/keyboard input; backend identity remains in Java.
  */
 public final class LuminantsScreen extends Screen {
+    private static final System.Logger LOGGER = System.getLogger(LuminantsScreen.class.getName());
+    private static final int MAX_DOCUMENT_LOAD_ATTEMPTS = 3;
+    private static final long DOCUMENT_RETRY_NANOS = 4_000_000_000L;
     private final LobbyRuntime runtime;
     private final LobbyPerformance performance = new LobbyPerformance();
     private LocalUiServer localUi;
@@ -34,6 +37,10 @@ public final class LuminantsScreen extends Screen {
     private boolean browserInitializationPending;
     private String initializationError;
     private boolean disposed;
+    private int documentLoadAttempts;
+    private long nextDocumentLoadNanos;
+    private long browserCreatedNanos;
+    private boolean ipcReadyReported;
 
     LuminantsScreen(LobbyRuntime runtime) {
         super(Component.literal("Luminants"));
@@ -79,9 +86,11 @@ public final class LuminantsScreen extends Screen {
                         created.resize(physicalWidth(), physicalHeight());
                         created.setFocus(true);
                         browser = created;
-                        String url = localUi.url();
-                        if (Boolean.getBoolean("luminants.debug.perf")) url += "?perf=1";
-                        created.getCefBrowser().loadURL(url);
+                        browserCreatedNanos = System.nanoTime();
+                        // The MCEF wrapper calls createImmediately(), but CEF creates
+                        // the native browser asynchronously. N_LoadURL before that
+                        // callback is a no-op. Navigate from tick once it has an ID.
+                        LOGGER.log(System.Logger.Level.INFO, "Luminants MCEF browser created; awaiting native document");
                     } catch (RuntimeException | LinkageError failed) {
                         performance.detach();
                         if (nativeUi != null) {
@@ -96,6 +105,7 @@ public final class LuminantsScreen extends Screen {
                                 // Report the initialization failure even if cleanup fails.
                             }
                         }
+                        browser = null;
                         initializationError = "Встроенный браузер недоступен.";
                     }
                 })
@@ -106,7 +116,46 @@ public final class LuminantsScreen extends Screen {
     public void tick() {
         samplePerformance();
         runtime.refreshNativeOptions();
+        loadOwnedDocument();
         if (nativeUi != null) nativeUi.tick();
+    }
+
+    private void loadOwnedDocument() {
+        if (disposed || browser == null || nativeUi == null || localUi == null || initializationError != null) return;
+        if (nativeUi.initialSnapshotReceived()) {
+            if (!ipcReadyReported) {
+                ipcReadyReported = true;
+                LOGGER.log(System.Logger.Level.INFO, "Luminants native UI IPC ready");
+            }
+            return;
+        }
+        long now = System.nanoTime();
+        if (now < nextDocumentLoadNanos) return;
+        if (documentLoadAttempts >= MAX_DOCUMENT_LOAD_ATTEMPTS) {
+            initializationError = "Не удалось подключить интерфейс Chromium к Minecraft.";
+            LOGGER.log(System.Logger.Level.WARNING, "Native UI document never completed its IPC handshake");
+            return;
+        }
+        try {
+            var cef = browser.getCefBrowser();
+            // A valid native browser ID confirms onAfterCreated has run.
+            if (cef.getIdentifier() <= 0) {
+                if (now - browserCreatedNanos > 12_000_000_000L) {
+                    initializationError = "Chromium не завершил создание браузера.";
+                    LOGGER.log(System.Logger.Level.WARNING, "MCEF browser creation timed out");
+                }
+                return;
+            }
+            String url = localUi.url();
+            if (Boolean.getBoolean("luminants.debug.perf")) url += "?perf=1";
+            documentLoadAttempts++;
+            nextDocumentLoadNanos = now + DOCUMENT_RETRY_NANOS;
+            cef.loadURL(url);
+            LOGGER.log(System.Logger.Level.INFO, "Requested Luminants UI document in native browser (attempt " + documentLoadAttempts + ")");
+        } catch (RuntimeException | LinkageError failure) {
+            initializationError = "Не удалось загрузить страницу Luminants.";
+            LOGGER.log(System.Logger.Level.WARNING, "Native UI document navigation failed");
+        }
     }
 
     /** Read by the client-only frame limiter mixin while this is the active screen. */
@@ -124,7 +173,7 @@ public final class LuminantsScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(0, 0, width, height, 0xFF101014);
-        if (browser != null) {
+        if (browser != null && nativeUi != null && nativeUi.initialSnapshotReceived() && initializationError == null) {
             GpuTextureView view = browser.getTextureView();
             if (view != null) {
                 graphics.guiRenderState.addGuiElement(new BlitRenderState(

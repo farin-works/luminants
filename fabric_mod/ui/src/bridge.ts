@@ -8,7 +8,7 @@ export type SettingValue=boolean|number|string;
 export interface NativeOptionField {section:'display'|'graphics'|'controls'|'sound';label:string;kind:'boolean'|'integer'|'number'|'select';value:SettingValue;defaultValue:SettingValue;available:boolean;restartRequired:boolean;min?:number;max?:number;step?:number;choices?:string[]}
 export interface RawRating {modeId:string;elo:number;matchesPlayed:number;wins:number;losses:number;tier:{name:string;level:number;cadet?:number;calibrating:boolean;luminant:boolean}}
 export function normalizeRating(r?:RawRating):Rating|undefined {return r?{modeId:r.modeId,elo:r.elo,tier:r.tier.calibrating||r.matchesPlayed<10?'CALIBRATION':r.tier.name,calibrated:!r.tier.calibrating&&r.matchesPlayed>=10,gamesPlayed:r.matchesPlayed,wins:r.wins,losses:r.losses,isLuminant:r.tier.luminant}:undefined;}
-export interface Performance {minecraftFps?:number;cefPaintFps?:number|null;browserFrameLimit?:number|null;browserTargetFrameLimit?:number|null;windowActive?:boolean}
+export interface Performance {minecraftFps?:number;cefPaintFps?:number|null;browserFrameLimit?:number|null;browserTargetFrameLimit?:number|null;windowActive?:boolean;stateVersion?:number}
 export interface RawState {phase:Phase;nativePhase?:string;authenticated?:boolean;leaderboardPage?:number;connection?:string;error?:string|{code?:string;message?:string}|null;account?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};selectedMode?:string;profile?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};ratings?:{items:RawRating[]};currentRating?:RawRating;modes?:{items:{id:string;name:string}[]};leaderboard?:{items:{position?:number;rank:number;nickname:string;elo:number;countryCode?:string;wins?:number;losses?:number;matchesPlayed?:number;winrate?:number;tier?:{name:string;calibrating:boolean}}[];limit?:number;offset?:number;total?:number};history?:{items:{matchId:string;mode:string;result:string;eloDelta?:number;eloBefore?:number|null;eloAfter?:number|null;finishReason?:string|null;finishedAt?:string;startedAt?:string;opponent?:{nickname:string}}[]};selectedTab?:Tab;version?:number;ratingsStatus?:string;profileStatus?:string;historyStatus?:string;leaderboardStatus?:string;skinUrl?:string;skinModel?:string;season?:{name:string};settings?:{reducedMotion?:boolean;musicVolume?:number;uiVolume?:number;musicEnabled?:boolean;effectsQuality?:string;lobbyFrameRate?:number;videoEnabled?:boolean;skinAnimationEnabled?:boolean};nativeOptions?:{fields:Record<string,NativeOptionField>};performance?:Performance;windowActive?:boolean;backendAvailable?:boolean}
 export type Action={type:'retry'|'openLauncher'|'exit'|'refresh'}|{type:'setMode';mode:ModeId}|{type:'setLeaderboardPage';page:number}|{type:'setCountry';countryCode:string}|{type:'applyOptions';native:Record<string,SettingValue>;lobby:Record<string,SettingValue>};
 export const initialState:RawState={phase:'connecting',nativePhase:'INITIALIZING',selectedMode:MODES[0].id};
@@ -28,6 +28,7 @@ type QueryWindow=Window & {
  luminantsCancelQuery?:(id:number)=>void;
 };
 type Response<T>={ok:true;data:T}|{ok:false;error:{code:string;message:string}};
+const QUERY_TIMEOUT_MS=10_000;
 
 /** JCEF installs this function only in the owned main-frame context. */
 function invoke<T>(command:Command,args:Record<string,unknown>={},signal?:AbortSignal):Promise<T>{
@@ -39,17 +40,26 @@ function invoke<T>(command:Command,args:Record<string,unknown>={},signal?:AbortS
   if(signal?.aborted){reject(new NativeBridgeError('IPC_CANCELLED','Запрос отменён.'));return;}
   let queryId:number|undefined;
   let settled=false;
+  let timer:number|undefined;
   const complete=(callback:()=>void)=>{
    if(settled)return;
    settled=true;
-   signal?.removeEventListener('abort',cancel);
+   window.clearTimeout(timer);
+   signal?.removeEventListener('abort',abort);
+   window.removeEventListener('pagehide',abort);
    callback();
   };
-  const cancel=()=>{
-   if(queryId!==undefined)ipc.luminantsCancelQuery?.(queryId);
-   complete(()=>reject(new NativeBridgeError('IPC_CANCELLED','Запрос отменён.')));
+  const cancel=(code:'IPC_CANCELLED'|'IPC_TIMEOUT')=>{
+   if(settled)return;
+   complete(()=>reject(new NativeBridgeError(code,
+    code==='IPC_TIMEOUT'?'Нативная операция не ответила вовремя.':'Запрос отменён.')));
+   // A failing native cancel must never leave the caller's promise pending.
+   if(queryId!==undefined)try{ipc.luminantsCancelQuery?.(queryId);}catch{/* Chromium may already be closing. */}
   };
-  signal?.addEventListener('abort',cancel,{once:true});
+  const abort=()=>cancel('IPC_CANCELLED');
+  signal?.addEventListener('abort',abort,{once:true});
+  window.addEventListener('pagehide',abort,{once:true});
+  timer=window.setTimeout(()=>cancel('IPC_TIMEOUT'),QUERY_TIMEOUT_MS);
   try{
    queryId=ipc.luminantsQuery({
     request:JSON.stringify({command,args}),
@@ -65,6 +75,8 @@ function invoke<T>(command:Command,args:Record<string,unknown>={},signal?:AbortS
      code===403?'Недоверенный документ интерфейса.':message||'Не удалось выполнить нативный запрос.'
     )))
    });
+   if(!settled&&(!Number.isInteger(queryId)||queryId<=0))
+    complete(()=>reject(new NativeBridgeError('IPC_ERROR','Chromium отклонил IPC-запрос.')));
   }catch{complete(()=>reject(new NativeBridgeError('IPC_ERROR','Не удалось отправить команду Minecraft.')));}
  });
 }

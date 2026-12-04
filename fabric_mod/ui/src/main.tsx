@@ -51,6 +51,19 @@ function App(){
    .catch(e=>{if(!ctl.signal.aborted){setInitialIpcFailed(true);setNativeError(e instanceof Error?e.message:'Нативный IPC недоступен');}});
   return()=>{ctl.abort();unsubscribe();};
  },[]);
+ // Java events carry state revisions; only recover by snapshot if a patch was
+ // missed. Normal UI interactions remain event-driven with no full-state poll.
+ useEffect(()=>{
+  const announced=state.performance?.stateVersion;
+  if(isPreview||announced===undefined||announced<=(state.version??0)||initialIpcFailed)return;
+  const ctl=new AbortController();
+  void native.lobby.getState(ctl.signal).then(next=>{
+   setState(prev=>(next.version??0)>(prev.version??0)?next:prev);
+  }).catch(e=>{
+   if(!ctl.signal.aborted)setNativeError(e instanceof Error?e.message:'Не удалось обновить состояние Minecraft');
+  });
+  return()=>ctl.abort();
+ },[state.performance?.stateVersion,state.version,initialIpcFailed]);
  useEffect(()=>{
   if(!isPreview&&!initializedTab.current&&state.selectedTab){
    initializedTab.current=true;

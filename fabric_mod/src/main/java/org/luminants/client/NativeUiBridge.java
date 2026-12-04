@@ -23,7 +23,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * They never contain an Ely.by credential or expose arbitrary Java methods.
  */
 final class NativeUiBridge implements AutoCloseable {
+    private static final System.Logger LOGGER = System.getLogger(NativeUiBridge.class.getName());
     private static final int MAX_QUERY_LENGTH = 16 * 1024;
+    private static final int MAX_PENDING = 64;
     private static final Set<String> COMMANDS = Set.of(
             "state.get", "performance.get", "settings.get", "settings.apply", "settings.saveTab",
             "lobby.setMode", "lobby.setLeaderboardPage", "profile.setCountry",
@@ -38,6 +40,8 @@ final class NativeUiBridge implements AutoCloseable {
     private final LobbyPerformance performance;
     private final URI trustedOrigin;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean initialSnapshotReceived = new AtomicBoolean();
+    private final AtomicBoolean untrustedRequestReported = new AtomicBoolean();
     private final ConcurrentHashMap<Long, CompletableFuture<?>> pending = new ConcurrentHashMap<>();
     private long sentVersion = -1;
     private long lastPerformanceEvent;
@@ -65,9 +69,13 @@ final class NativeUiBridge implements AutoCloseable {
         router = created;
     }
 
+    boolean initialSnapshotReceived() { return initialSnapshotReceived.get(); }
+
     /** Called on the Minecraft client thread; no synchronous JCEF request waits. */
     void tick() {
-        if (closed.get()) return;
+        // Event listeners are installed during React mounting; the first cefQuery
+        // is the main-frame handshake. Never drop the first event on about:blank.
+        if (closed.get() || !initialSnapshotReceived.get()) return;
         long version = runtime.version();
         if (sentVersion != version) {
             JsonObject next = runtime.snapshot();
@@ -79,17 +87,21 @@ final class NativeUiBridge implements AutoCloseable {
             if (lastState != null) for (var field : lastState.entrySet()) {
                 if (!next.has(field.getKey())) changes.add(field.getKey(), JsonNull.INSTANCE);
             }
-            lastState = next;
-            sentVersion = version;
             JsonObject event = new JsonObject();
             event.addProperty("version", version);
             event.add("changes", changes);
-            emit("state", event);
+            if (emit("state", event)) {
+                lastState = next;
+                sentVersion = version;
+            }
         }
         long now = System.nanoTime();
         if (now - lastPerformanceEvent >= 1_000_000_000L) {
-            lastPerformanceEvent = now;
-            emit("performance", performance.snapshot());
+            JsonObject telemetry = performance.snapshot();
+            // A revision heartbeat lets React recover a missed state patch
+            // without continuously polling the complete Minecraft snapshot.
+            telemetry.addProperty("stateVersion", runtime.version());
+            if (emit("performance", telemetry)) lastPerformanceEvent = now;
         }
     }
 
@@ -124,11 +136,11 @@ final class NativeUiBridge implements AutoCloseable {
 
     static boolean allowedCommand(String command) { return COMMANDS.contains(command); }
 
-    private void emit(String kind, JsonObject payload) {
-        if (closed.get()) return;
+    private boolean emit(String kind, JsonObject payload) {
+        if (closed.get()) return false;
         try {
             CefFrame frame = browser.getMainFrame();
-            if (!trusted(browser, frame)) return;
+            if (!trusted(browser, frame)) return false;
             JsonObject event = new JsonObject();
             event.addProperty("kind", kind);
             event.add("payload", payload);
@@ -136,9 +148,11 @@ final class NativeUiBridge implements AutoCloseable {
             frame.executeJavaScript(
                     "window.dispatchEvent(new CustomEvent('luminants:native', {detail:"
                             + event + "}));", frame.getURL(), 0);
+            return true;
         } catch (RuntimeException | LinkageError interrupted) {
             // Chromium may have destroyed its document between trust checking and dispatch.
             // A closed browser must never crash the Minecraft render thread.
+            return false;
         }
     }
 
@@ -205,9 +219,25 @@ final class NativeUiBridge implements AutoCloseable {
         @Override
         public boolean onQuery(CefBrowser caller, CefFrame frame, long id, String request,
                                boolean persistent, CefQueryCallback callback) {
+            // MCEF may share CefClient with other browsers. Leave their queries untouched.
+            if (caller != browser) return false;
             if (!trusted(caller, frame)) {
+                if (untrustedRequestReported.compareAndSet(false, true))
+                    LOGGER.log(System.Logger.Level.WARNING, "Rejected native UI query from an untrusted document");
                 callback.failure(403, "UNTRUSTED_CONTEXT");
                 return true;
+            }
+            // A CefFrame callback wrapper belongs to the CEF thread. Use its
+            // stable identifier when rechecking on Minecraft's thread instead.
+            String sourceFrameId;
+            try {
+                sourceFrameId = frame.getIdentifier();
+                if (sourceFrameId == null || sourceFrameId.isBlank()) {
+                    callback.failure(403, "UNTRUSTED_CONTEXT");
+                    return true;
+                }
+            } catch (RuntimeException | LinkageError invalidFrame) {
+                return true; // Chromium has already disposed the source frame.
             }
             if (persistent || request == null || request.length() > MAX_QUERY_LENGTH) {
                 callback.success(error("INVALID_REQUEST", "Недопустимый размер запроса.").toString());
@@ -228,26 +258,41 @@ final class NativeUiBridge implements AutoCloseable {
                 callback.success(error("UNKNOWN_COMMAND", "Неизвестная команда интерфейса.").toString());
                 return true;
             }
+            if (pending.size() >= MAX_PENDING) {
+                callback.success(error("BUSY", "Слишком много параллельных запросов.").toString());
+                return true;
+            }
             CompletableFuture<JsonObject> response = new CompletableFuture<>();
-            pending.put(id, response);
+            if (pending.putIfAbsent(id, response) != null) {
+                callback.success(error("DUPLICATE_REQUEST", "Повторный идентификатор запроса.").toString());
+                return true;
+            }
             response.whenComplete((result, failure) -> {
                 pending.remove(id, response);
                 if (closed.get() || response.isCancelled()) return;
                 try {
                     callback.success(failure == null ? result.toString()
                             : error("NATIVE_ERROR", "Нативная операция не выполнена.").toString());
-                } catch (RuntimeException ignored) {
+                    if (failure == null && "state.get".equals(command) && result.get("ok").getAsBoolean()
+                            && initialSnapshotReceived.compareAndSet(false, true))
+                        LOGGER.log(System.Logger.Level.INFO, "Native UI initial state IPC handshake accepted");
+                } catch (RuntimeException | LinkageError ignored) {
                     // The browser may have closed while Chromium dispatched the response.
                 }
             });
             Minecraft.getInstance().execute(() -> {
                 if (closed.get() || response.isCancelled()) return;
                 try {
+                    CefFrame currentFrame = caller.getMainFrame();
+                    if (!trusted(caller, currentFrame) || !sourceFrameId.equals(currentFrame.getIdentifier())) {
+                        response.complete(error("UNTRUSTED_CONTEXT", "Документ изменился до выполнения команды."));
+                        return;
+                    }
                     dispatch(command, args).whenComplete((result, failure) -> {
                         if (failure == null) response.complete(result);
                         else response.completeExceptionally(failure);
                     });
-                } catch (RuntimeException failure) {
+                } catch (RuntimeException | LinkageError failure) {
                     response.completeExceptionally(failure);
                 }
             });
@@ -256,6 +301,7 @@ final class NativeUiBridge implements AutoCloseable {
 
         @Override
         public void onQueryCanceled(CefBrowser caller, CefFrame frame, long id) {
+            if (caller != browser) return;
             CompletableFuture<?> response = pending.remove(id);
             if (response != null) response.cancel(false);
         }

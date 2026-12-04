@@ -11,7 +11,7 @@ const ready={phase:'READY',connection:'CONNECTED',authenticated:true,backendAvai
   tier:{name:'DEBUTANT',level:-1,calibrating:true,luminant:false}}]},
  settings:{reducedMotion:true},historyStatus:'EMPTY',leaderboardStatus:'EMPTY'};
 
-async function render(snapshot,interaction=''){
+async function render(snapshot,interaction='',respond=true,failCommand=''){
  const server=createServer(async(req,res)=>{
   const path=req.url==='/'?'index.html':req.url.slice(1);
   try{
@@ -19,11 +19,16 @@ async function render(snapshot,interaction=''){
    if(path==='index.html'){
     const fixture=JSON.stringify(snapshot).replaceAll('<','\\u003c');
     const script=`<script>
-     window.luminantsQuery=({request,onSuccess})=>{
+     let currentSnapshot=${fixture};
+     window.luminantsQuery=({request,onSuccess,onFailure})=>{
       const {command}=JSON.parse(request);
-      const state=${fixture};
+      const state=currentSnapshot;
+      if(command===${JSON.stringify(failCommand)}){
+       queueMicrotask(()=>onFailure(503,'Нативное действие временно недоступно'));
+       return 1;
+      }
       const result=command==='performance.get'?{minecraftFps:60}:state;
-      queueMicrotask(()=>onSuccess(JSON.stringify({ok:true,data:result})));
+      if(${respond})queueMicrotask(()=>onSuccess(JSON.stringify({ok:true,data:result})));
       return 1;
      };
      window.luminantsCancelQuery=()=>{};
@@ -39,7 +44,7 @@ async function render(snapshot,interaction=''){
  try{
   const child=spawn(process.env.CHROME_BIN??'google-chrome-stable',[
    '--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-dev-shm-usage','--no-sandbox',
-   '--virtual-time-budget=7000','--dump-dom','--window-size=1280,720',
+       '--virtual-time-budget='+(respond?'7000':'15000'),'--dump-dom','--window-size=1280,720',
    'http://127.0.0.1:'+server.address().port+'/',
   ],{stdio:['ignore','pipe','ignore']});
   let html='';child.stdout.on('data',data=>html+=data);
@@ -79,4 +84,31 @@ test('backend outage keeps local settings available without an auth bypass',asyn
  assert.match(html,/Настройки сохранены|Параметры Minecraft и интерфейса Luminants/);
  assert.match(html,/Платформа временно недоступна/);
  assert.doesNotMatch(html,/Ошибка авторизации/);
+});
+
+test('a missing native callback reports a bounded IPC timeout',async()=>{
+ const html=await render(ready,'',false);
+ assert.match(html,/Нативный интерфейс недоступен/);
+ assert.match(html,/Нативная операция не ответила вовремя/);
+ assert.doesNotMatch(html,/data-startup="ready"/);
+});
+
+test('settings navigation survives a failed native tab persistence request',async()=>{
+ const html=await render(ready,`setTimeout(()=>{
+  document.querySelector('header nav button:last-child')?.click();
+ },1200);`,true,'settings.saveTab');
+ assert.match(html,/Параметры Minecraft и интерфейса Luminants/);
+ assert.match(html,/Нативное действие временно недоступно/);
+ assert.doesNotMatch(html,/id="auth-error-title"/);
+});
+
+test('a revision heartbeat restores state after a dropped patch event',async()=>{
+ const html=await render(ready,`setTimeout(()=>{
+  currentSnapshot={...currentSnapshot,version:3,profile:{nickname:'RecoveredPlayer'}};
+  window.dispatchEvent(new CustomEvent('luminants:native',{detail:{
+   kind:'performance',payload:{minecraftFps:60,stateVersion:3}
+  }}));
+ },1200);`);
+ assert.match(html,/RecoveredPlayer/);
+ assert.match(html,/data-startup="ready"/);
 });
