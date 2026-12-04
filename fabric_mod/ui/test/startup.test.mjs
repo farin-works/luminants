@@ -92,3 +92,58 @@ test('a disconnect during zoom keeps lobby hidden until authorization and zoom f
  state=step(state,'cinematic-complete');
  assert.equal(state.stage,'ready');
 });
+
+test('instant verified session still waits for video, loader minimum, and cinematic',()=>{
+ let state=initialStartup();
+ state=transitionStartup(state,{type:'connection',status:'ready'});
+ state=step(state,'loading-enter-complete');
+ state=step(state,'authorization-minimum-elapsed');
+ assert.equal(state.stage,'await-video');
+ assert.equal(state.hasShownLobby,false);
+ state=step(step(state,'video-ready'),'reveal-complete');
+ state=step(state,'loading-enter-complete');
+ assert.equal(state.stage,'loading');
+ state=step(state,'authorization-minimum-elapsed');
+ state=step(state,'loading-exit-complete');
+ assert.equal(state.stage,'cinematic');
+ assert.equal(state.hasShownLobby,false);
+ state=step(state,'cinematic-complete');
+ assert.equal(state.stage,'ready');
+});
+
+test('slow session verification and disabled/failed video use the same guarded ready sequence',()=>{
+ for(const videoCase of ['disabled','failed','decoded']){
+  let state=initialStartup();
+  // All three variants emit video-ready: either first frame decoded or poster fallback.
+  state=step(step(state,'video-ready'),'reveal-complete');
+  state=step(state,'loading-enter-complete');
+  state=step(state,'authorization-minimum-elapsed');
+  assert.equal(state.stage,'loading',videoCase);
+  state=transitionStartup(state,{type:'connection',status:'ready'});
+  assert.equal(state.stage,'leaving-loading',videoCase);
+  state=step(state,'loading-exit-complete');
+  assert.equal(state.hasShownLobby,false,videoCase);
+  assert.equal(state.stage,'cinematic',videoCase);
+  state=step(state,'cinematic-complete');
+  assert.equal(state.stage,'ready',videoCase);
+ }
+});
+
+test('reconnect after successful cinematic does not repeat login reveal or zoom',()=>{
+ let state=initialStartup();
+ state=step(step(step(state,'video-ready'),'reveal-complete'),'loading-enter-complete');
+ state=transitionStartup(state,{type:'connection',status:'ready'});
+ state=step(step(step(state,'authorization-minimum-elapsed'),'loading-exit-complete'),'cinematic-complete');
+ assert.equal(state.stage,'ready');
+ state=transitionStartup(state,{type:'connection',status:'reconnecting'});
+ assert.equal(state.stage,'reconnecting');
+ assert.equal(state.hasShownLobby,true);
+ state=step(state,'loading-enter-complete');
+ state=transitionStartup(state,{type:'connection',status:'ready'});
+ assert.equal(state.stage,'leaving-loading');
+ state=step(state,'loading-exit-complete');
+ assert.equal(state.stage,'ready');
+ assert.equal(state.hasShownLobby,true);
+ state=step(state,'cinematic-complete');
+ assert.equal(state.stage,'ready','stale animation event must not relaunch cinematic');
+});
