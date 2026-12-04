@@ -13,9 +13,24 @@ export type Action={type:'retry'|'openLauncher'|'exit'|'refresh'|'resetPlayerRot
 export const initialState:RawState={phase:'connecting',nativePhase:'INITIALIZING',selectedMode:MODES[0].id};
 export const previewState:RawState={phase:'ready',connection:'preview',selectedMode:MODES[0].id,settings:{reducedMotion:false},backendAvailable:false};
 export const isPreview=import.meta.env.DEV;
+// An ephemeral, per-screen anti-CSRF token, not an Ely.by or backend credential.
+// Acquired via authenticated /api/state, never stored or put in the URL.
+let actionToken:string|null=null;
 export async function requestState(action?:Action,signal?:AbortSignal):Promise<RawState>{
- const response=await fetch(action?'./api/action':'./api/state',{method:action?'POST':'GET',headers:action?{'Content-Type':'application/json'}:undefined,body:action?JSON.stringify(action.type==='setTab'?{...action,tab:action.tab.toUpperCase()}:action):undefined,cache:'no-store',signal});
+ if(action&&!actionToken)await requestState(undefined,signal);
+ if(action&&!actionToken)throw new Error('Локальный интерфейс: отсутствует подтверждение действия');
+ const response=await fetch(action?'./api/action':'./api/state',{
+  method:action?'POST':'GET',
+  headers:action?{'Content-Type':'application/json','X-Luminants-Action-Token':actionToken!}:undefined,
+  body:action?JSON.stringify(action.type==='setTab'?{...action,tab:action.tab.toUpperCase()}:action):undefined,
+  credentials:'same-origin',cache:'no-store',signal
+ });
+ if(response.status===403)actionToken=null;
  if(!response.ok)throw new Error('Локальный интерфейс: HTTP '+response.status);
+ if(!action){
+  const token=response.headers.get('X-Luminants-Action-Token');
+  actionToken=token&&/^[A-Za-z0-9_-]{43}$/.test(token)?token:null;
+ }
  const raw=await response.json();
  if(action&&raw.ok===true)return requestState(undefined,signal);
  const state=decodeState(raw);

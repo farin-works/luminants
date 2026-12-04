@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.Headers;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -17,6 +18,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
@@ -46,12 +48,14 @@ final class LocalUiServer implements AutoCloseable {
     );
     private static final String RESOURCE_ROOT = "assets/luminants/web/";
     private static final int MAX_ACTION_BYTES = 4096;
+    private static final String ACTION_TOKEN_HEADER = "X-Luminants-Action-Token";
 
     private final LobbyRuntime lobby;
     private final LobbyPerformance performance;
     private final HttpServer server;
     private final ExecutorService pool;
     private final String cookie;
+    private final String actionToken;
     private final String origin;
     private final HttpClient images = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
@@ -66,8 +70,11 @@ final class LocalUiServer implements AutoCloseable {
             if (index == null) throw new IOException("Luminants UI assets missing: run pnpm build before Gradle");
         }
         byte[] secret = new byte[32];
-        new SecureRandom().nextBytes(secret);
+        SecureRandom random = new SecureRandom();
+        random.nextBytes(secret);
         cookie = "lm_ui=" + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        random.nextBytes(secret);
+        actionToken = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 16);
         origin = "http://127.0.0.1:" + server.getAddress().getPort();
         pool = Executors.newCachedThreadPool(task -> {
@@ -115,6 +122,9 @@ final class LocalUiServer implements AutoCloseable {
                         JsonObject state = lobby.snapshot();
                         state.addProperty("windowActive", performance.windowActive());
                         state.add("performance", performance.snapshot());
+                        // Only authenticated, same-origin state requests receive the
+                        // per-screen anti-CSRF token. This is NOT a game/session credential.
+                        headers.set(ACTION_TOKEN_HEADER, actionToken);
                         reply(exchange, 200, "application/json; charset=utf-8",
                                 state.toString().getBytes(StandardCharsets.UTF_8));
                     }
@@ -124,7 +134,7 @@ final class LocalUiServer implements AutoCloseable {
                                 performance.snapshot().toString().getBytes(StandardCharsets.UTF_8));
                     }
                     case "/api/action" -> {
-                        if (!method.equals("POST") || !origin.equals(exchange.getRequestHeaders().getFirst("Origin"))
+                        if (!method.equals("POST") || !acceptsActionHeaders(exchange.getRequestHeaders(), actionToken)
                                 || !"application/json".equalsIgnoreCase(String.valueOf(exchange.getRequestHeaders().getFirst("Content-Type")).split(";")[0])) {
                             reply(exchange, 403, "text/plain", new byte[0]);
                             return;
@@ -206,11 +216,28 @@ final class LocalUiServer implements AutoCloseable {
     }
 
     private boolean authorized(HttpExchange exchange) {
-        String supplied = exchange.getRequestHeaders().getFirst("Cookie");
+        return authorizedHeaders(exchange.getRequestHeaders(), cookie, origin);
+    }
+
+    static boolean authorizedHeaders(Headers headers, String cookie, String origin) {
+        String supplied = headers.getFirst("Cookie");
         if (supplied == null || !Arrays.stream(supplied.split(";"))
                 .map(String::trim).anyMatch(cookie::equals)) return false;
-        String originHeader = exchange.getRequestHeaders().getFirst("Origin");
+        String originHeader = headers.getFirst("Origin");
         return originHeader == null || originHeader.equals(origin);
+    }
+
+    /** Chromium with MCEF's --disable-web-security can omit Origin on a same-origin POST.
+     * Never allow that omission to bypass CSRF protection: require a secret delivered
+     * only by the authenticated GET /api/state, and reject foreign fetch metadata.
+     */
+    static boolean acceptsActionHeaders(Headers headers, String expectedActionToken) {
+        String site = headers.getFirst("Sec-Fetch-Site");
+        if (site != null && !site.equals("same-origin") && !site.equals("none")) return false;
+        String supplied = headers.getFirst(ACTION_TOKEN_HEADER);
+        if (supplied == null || supplied.length() != expectedActionToken.length()) return false;
+        return MessageDigest.isEqual(expectedActionToken.getBytes(StandardCharsets.US_ASCII),
+                supplied.getBytes(StandardCharsets.US_ASCII));
     }
 
     private byte[] skin() {

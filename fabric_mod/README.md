@@ -36,6 +36,8 @@ Backend по умолчанию — http://127.0.0.1:8080 (только лока
 
 Java отправляет текущий Ely.by игровой access token непосредственно в Ely.by session/join и затем передаёт backend только идентификатор одноразового challenge. Backend вызывает hasJoined. Лишь после подтверждённых WebSocket auth и HTTP /v1/me интерфейс переводится в READY. Access token Ely.by и токен backend не выходят в JavaScript и не сохраняются в настройках. Повторные подключения используют backend session resume; отзыв сессии требует новой проверки Ely.by.
 
+Loopback UI защищён уникальной для каждого экрана HttpOnly SameSite=Strict cookie и отдельным анти-CSRF токеном действия, который выдаётся только в заголовке авторизованного `GET /api/state` и обязателен для `POST /api/action` (`X-Luminants-Action-Token`). Это **не** Ely.by или backend access token. MCEF Chromium с `--disable-web-security` может не отправлять `Origin` на собственный POST, поэтому отсутствие `Origin` само по себе не отклоняет запрос при правильном токене; чужой `Origin` и чужой `Sec-Fetch-Site` по-прежнему запрещены, как и неподходящий Host/cookie. Токен не сохраняется в файлах, URL или журнале и обновляется при создании нового UI-сервера.
+
 Frontend получает только проверенный профиль, рейтинги, историю, лидерборды, настройки и состояния загрузки. Видеосервер и Purpur не используются. Кнопка FIND MATCH недоступна, вызовов queue.join из интерфейса нет. Скин загружается по Ely.by skin system непосредственно с клиента, без стороннего skin storage.
 
 ## Проверки
