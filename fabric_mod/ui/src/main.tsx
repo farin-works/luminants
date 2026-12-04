@@ -1,14 +1,16 @@
-import React,{useEffect,useReducer,useRef,useState} from 'react';
+import React,{lazy,Suspense,useEffect,useReducer,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Swords,Shield,Target,Heart,FlaskConical,Settings,User,ChartNoAxesColumnIncreasing,History,LogOut,RefreshCw} from 'lucide-react';
 import {LoadingOverlay} from '../../../temps/src/LuminantsMotion.jsx';
 import logo from '../../../assets/Luminants_logo.svg';
 import {MODES,initialState,previewState,isPreview,native,sendNative,subscribeNative,decodeState,applyPreview,normalizeRating,NativeBridgeError,type Action,type Tab,type RawState} from './bridge';
-import {SkinPreview} from './skin';
+const SkinPreview=lazy(()=>import('./skin').then(module=>({default:module.SkinPreview})));
 import {LobbyVideoBackground} from './LobbyVideoBackground';
-import {SettingsScreen,type SettingsController} from './components/settings/SettingsScreen';
+import {publishPerformance} from './components/settings/performance-store';
+import {mockSettings,applyMockSettings,resolveMockFullscreen} from './components/settings/preview';
+import {Button,ConfirmDialog,DialogCancel} from './components/ui/settings-primitives';
+import {SettingsScreen,type SettingsController,type SettingsResult} from './components/settings/SettingsScreen';
 import {connectionStatus,hasVerifiedLobby,initialStartup,transitionStartup} from './startup';
-import type {Palette} from './bridge';
 import '../../../luminants-design-kit/src/styles/luminants.tokens.css';
 import './style.css';
 const nav=[['play','Играть',Swords],['profile','Профиль',User],['leaderboard','Рейтинг',ChartNoAxesColumnIncreasing],['history','История',History],['settings','Настройки',Settings]] as const;
@@ -26,7 +28,7 @@ function useSystemReducedMotion(){
  return reduced;
 }
 function App(){
- const [state,setState]=useState<RawState>(isPreview?previewState:initialState),[tab,setTab]=useState<Tab>('play'),[nativeError,setNativeError]=useState(''),[initialIpcFailed,setInitialIpcFailed]=useState(false),[pending,setPending]=useState(false),[panel,setPanel]=useState(isPreview),[demo,setDemo]=useState<number>(),[country,setCountry]=useState(''),[rotation,setRotation]=useState(0);
+ const [state,setState]=useState<RawState>(isPreview?mockSettings(previewState):initialState),[tab,setTab]=useState<Tab>('play'),[nativeError,setNativeError]=useState(''),[initialIpcFailed,setInitialIpcFailed]=useState(false),[pending,setPending]=useState(false),[panel,setPanel]=useState(isPreview),[demo,setDemo]=useState<number>(),[country,setCountry]=useState(''),[rotation,setRotation]=useState(0);
  const [startup,dispatchStartup]=useReducer(transitionStartup,isPreview,initialStartup);
  const systemReduced=useSystemReducedMotion();
  const reduced=!!state.settings?.reducedMotion||systemReduced;
@@ -37,16 +39,27 @@ function App(){
  const lobbyInteractive=(startup.stage==='ready'&&(isPreview||nativeReady))||offlineUi;
  const busy=useRef(false);
  const initializedTab=useRef(false);
- const [palette,setPalette]=useState<Palette>();
  const settingsController=useRef<SettingsController|null>(null);
  const [leaveTarget,setLeaveTarget]=useState<Tab|null>(null);
+ const [refreshingSettings,setRefreshingSettings]=useState(false);
+ const stateRef=useRef(state);stateRef.current=state;
+ const [announcedVersion,setAnnouncedVersion]=useState<number>();
+ const mockDelay=useRef(0);
  useEffect(()=>{
-  if(isPreview)return;
+  if(isPreview){
+   // Dev-only test seam: emulate an external settings change without invoking Minecraft.
+   const onMockSettings=(event:Event)=>{const detail=(event as CustomEvent<{native?:Record<string,import('./bridge').SettingValue>;lobby?:Record<string,import('./bridge').SettingValue>}>).detail;if(detail)setState(prev=>applyMockSettings(prev,detail.native??{},detail.lobby??{}));};
+   const onMockPerformance=(event:Event)=>{const detail=(event as CustomEvent<import('./bridge').Performance>).detail;if(detail){publishPerformance(detail);if(detail.windowActive!==undefined)setState(prev=>prev.windowActive===detail.windowActive?prev:{...prev,windowActive:detail.windowActive});}};
+   const testWindow=window as Window&{__luminantsTest?:{getState:()=>RawState;setApplyDelay:(ms:number)=>void;updateSettings:(native?:Record<string,import('./bridge').SettingValue>,lobby?:Record<string,import('./bridge').SettingValue>)=>void;publishPerformance:(performance:import('./bridge').Performance)=>void}};
+   testWindow.__luminantsTest={getState:()=>stateRef.current,setApplyDelay:ms=>{mockDelay.current=Math.max(0,Math.min(ms,10000));},updateSettings:(native,lobby)=>window.dispatchEvent(new CustomEvent('luminants:mock-settings',{detail:{native,lobby}})),publishPerformance:performance=>window.dispatchEvent(new CustomEvent('luminants:mock-performance',{detail:performance}))};
+   window.addEventListener('luminants:mock-settings',onMockSettings);window.addEventListener('luminants:mock-performance',onMockPerformance);
+   return()=>{delete testWindow.__luminantsTest;window.removeEventListener('luminants:mock-settings',onMockSettings);window.removeEventListener('luminants:mock-performance',onMockPerformance);};
+  }
   const ctl=new AbortController();
   const accept=(next:RawState)=>setState(prev=>(next.version??0)<(prev.version??0)?prev:next);
   const unsubscribe=subscribeNative((changes,version)=>setState(prev=>
    version<(prev.version??0)?prev:decodeState({...prev,...changes,version} as Record<string,unknown>)
-  ),perf=>setState(prev=>({...prev,performance:perf,windowActive:perf.windowActive})));
+  ),perf=>{publishPerformance(perf);if(perf.windowActive!==undefined)setState(prev=>prev.windowActive===perf.windowActive?prev:{...prev,windowActive:perf.windowActive});if(perf.stateVersion!==undefined&&perf.stateVersion>(stateRef.current.version??0))setAnnouncedVersion(prev=>Math.max(prev??0,perf.stateVersion!));});
   void native.lobby.getState(ctl.signal).then(next=>{accept(next);setInitialIpcFailed(false);})
    .catch(e=>{if(!ctl.signal.aborted){setInitialIpcFailed(true);setNativeError(e instanceof Error?e.message:'Нативный IPC недоступен');}});
   return()=>{ctl.abort();unsubscribe();};
@@ -54,7 +67,7 @@ function App(){
  // Java events carry state revisions; only recover by snapshot if a patch was
  // missed. Normal UI interactions remain event-driven with no full-state poll.
  useEffect(()=>{
-  const announced=state.performance?.stateVersion;
+  const announced=announcedVersion;
   if(isPreview||announced===undefined||announced<=(state.version??0)||initialIpcFailed)return;
   const ctl=new AbortController();
   void native.lobby.getState(ctl.signal).then(next=>{
@@ -63,7 +76,7 @@ function App(){
    if(!ctl.signal.aborted)setNativeError(e instanceof Error?e.message:'Не удалось обновить состояние Minecraft');
   });
   return()=>ctl.abort();
- },[state.performance?.stateVersion,state.version,initialIpcFailed]);
+ },[announcedVersion,state.version,initialIpcFailed]);
  useEffect(()=>{
   if(!isPreview&&!initializedTab.current&&state.selectedTab){
    initializedTab.current=true;
@@ -79,8 +92,32 @@ function App(){
   const timer=window.setTimeout(()=>dispatchStartup({type:'authorization-minimum-elapsed'}),4000);
   return()=>window.clearTimeout(timer);
  },[startup.stage,startup.loaderEntered,startup.minimumAuthorizationElapsed,startup.hasShownLobby]);
+ async function submitSettings(nativeValues:Record<string,import('./bridge').SettingValue>,lobbyValues:Record<string,import('./bridge').SettingValue>,expectedRevision?:number):Promise<SettingsResult>{
+  if(busy.current)return {ok:false,code:'BUSY',message:'Другая команда ещё выполняется.'};
+  busy.current=true;setPending(true);
+  try{
+   if(isPreview&&mockDelay.current>0)await new Promise(resolve=>window.setTimeout(resolve,mockDelay.current));
+   const next=isPreview?applyMockSettings(stateRef.current,nativeValues,lobbyValues,expectedRevision):await native.settings.apply(nativeValues,lobbyValues,expectedRevision);
+   setState(prev=>(next.version??0)<(prev.version??0)?prev:next);setNativeError('');return {ok:true,state:next};
+  }catch(e){
+   const code=e instanceof NativeBridgeError?e.code:'NATIVE_ERROR';
+   let stateRevision=stateRef.current.settingsRevision;
+   if(!isPreview){try{const next=await native.settings.get();stateRevision=next.settingsRevision;setState(prev=>(next.version??0)<(prev.version??0)?prev:next);}catch{/* Keep the draft if refresh fails. */}}
+   return {ok:false,code,message:e instanceof Error?e.message:'Нативная команда не выполнена',stateRevision};
+  }finally{busy.current=false;setPending(false);}
+ }
+ async function resolveFullscreen(id:number,confirm:boolean):Promise<SettingsResult>{
+  if(busy.current)return {ok:false,code:'BUSY',message:'Другая команда ещё выполняется.'};
+  busy.current=true;setPending(true);
+  try{
+   const next=isPreview?resolveMockFullscreen(stateRef.current,id,confirm):await (confirm?native.settings.confirmFullscreen(id):native.settings.revertFullscreen(id));
+   setState(prev=>(next.version??0)<(prev.version??0)?prev:next);return {ok:true,state:next};
+  }catch(e){return {ok:false,code:e instanceof NativeBridgeError?e.code:'NATIVE_ERROR',message:e instanceof Error?e.message:'Не удалось изменить режим экрана'};}
+  finally{busy.current=false;setPending(false);}
+ }
+ useEffect(()=>{const guard=state.fullscreenConfirmation;if(!isPreview||!guard)return;const timer=window.setTimeout(()=>setState(prev=>resolveMockFullscreen(prev,guard.id,false)),guard.timeoutMs);return()=>window.clearTimeout(timer);},[state.fullscreenConfirmation]);
  async function send(action:Action):Promise<boolean>{
-  if(isPreview){setState(s=>applyPreview(s,action));return true;}
+  if(isPreview){setState(s=>action.type==='applyOptions'?applyMockSettings(s,action.native,action.lobby):applyPreview(s,action));return true;}
   if(busy.current)return false;
   busy.current=true;setPending(true);
   try{
@@ -102,43 +139,42 @@ function App(){
   setTab(t);
   if(!isPreview)void native.settings.saveTab(t).catch(e=>setNativeError(e instanceof Error?e.message:'Не удалось сохранить вкладку'));
  };
+ useEffect(()=>{if(isPreview||currentTab!=='settings')return;let active=true;setRefreshingSettings(true);void native.settings.get().then(next=>{if(active)setState(prev=>(next.version??0)<(prev.version??0)?prev:next);}).catch(e=>{if(active)setNativeError(e instanceof Error?e.message:'Не удалось обновить настройки');}).finally(()=>{if(active)setRefreshingSettings(false);});return()=>{active=false;setRefreshingSettings(false);};},[currentTab]);
  const go=(t:Tab)=>{
+  if(currentTab==='settings'&&t!=='settings'&&settingsController.current?.isBusy())return;
   if(currentTab==='settings'&&t!=='settings'&&settingsController.current?.hasChanges()){setLeaveTarget(t);return;}
   navigate(t);
  };
- useEffect(()=>{const onEscape=(event:KeyboardEvent)=>{if(event.key==='Escape'&&lobbyInteractive&&currentTab!=='play'){event.preventDefault();go('play');}};window.addEventListener('keydown',onEscape);return()=>window.removeEventListener('keydown',onEscape);},[currentTab,lobbyInteractive]);
+ useEffect(()=>{const onEscape=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!event.defaultPrevented&&!document.querySelector('[role=alertdialog], [role=listbox]')&&lobbyInteractive&&currentTab!=='play'){event.preventDefault();go('play');}};window.addEventListener('keydown',onEscape);return()=>window.removeEventListener('keydown',onEscape);},[currentTab,lobbyInteractive]);
  const empty=(status:string|undefined,label:string)=> <p className="empty">{status==='LOADING'?'Загрузка…':status==='ERROR'?'Не удалось загрузить данные. Нажмите «Обновить».':status==='READY'||status==='EMPTY'?label:'Данные пока недоступны'}</p>;
  const loadingActive=!offlineUi&&(startup.stage==='loading'||startup.stage==='reconnecting');
  const showContent=offlineUi||(startup.stage==='ready'||(startup.hasShownLobby&&['reconnecting','loading','leaving-loading'].includes(startup.stage)))&&(isPreview||nativeReady||startup.hasShownLobby);
  const authMessage=(typeof state.error==='string'?state.error:state.error?.message)||'Не удалось подтвердить сессию Luminants';
  const [loadingTitle,loadingDescription]=startup.hasShownLobby&&startup.stage==='reconnecting'?['СОЕДИНЕНИЕ ПОТЕРЯНО','ПЕРЕПОДКЛЮЧЕНИЕ К ПЛАТФОРМЕ']:['АВТОРИЗАЦИЯ','ПРОВЕРКА СЕССИИ'];
- return <div className={'app '+(currentTab==='settings'?'settings-bg':'')+(reduced?' reduced':'')+(state.settings?.effectsQuality==='LOW'?' effects-low':'')} data-startup={startup.stage}>
- <div className="lobby-video-layer" aria-hidden="true"><LobbyVideoBackground revealed={startup.stage==='revealing'||startup.revealed} cinematic={startup.cinematicStarted} reducedMotion={reduced||state.settings?.effectsQuality==='LOW'} enabled={state.settings?.videoEnabled!==false} paused={state.windowActive===false} onReady={()=>dispatchStartup({type:'video-ready'})} onRevealComplete={()=>dispatchStartup({type:'reveal-complete'})} onCinematicComplete={()=>dispatchStartup({type:'cinematic-complete'})}/></div>
- <div className={'lobby-surface'+(showContent?' is-visible':'')} inert={!lobbyInteractive} aria-hidden={!lobbyInteractive}>
- <header><img src={logo} alt="Luminants"/><nav aria-label="Разделы">{nav.map(([id,label,Icon])=><button key={id} aria-current={currentTab===id?'page':undefined} className={currentTab===id?'selected':''} onClick={()=>go(id)}><Icon size={17}/>{label}</button>)}</nav><div className="header-actions"><span className="connection">{isPreview?'PREVIEW':state.phase==='ready'&&state.backendAvailable?'Подключено':state.connection??'Подключение'}</span><button aria-label="Выйти" title="Выйти" onClick={()=>void send({type:'exit'})}><LogOut size={20}/></button></div></header>
- {(nativeError&&!initialIpcFailed||!state.backendAvailable&&!isPreview&&offlineUi)?<div className="native-notice" role="status">
+ const nativeNotice=(nativeError&&!initialIpcFailed||!state.backendAvailable&&!isPreview&&offlineUi)?<div className="native-notice" role="status">
   {nativeError&&!initialIpcFailed?'Ошибка нативного интерфейса: '+nativeError:'Платформа временно недоступна. Локальные настройки Minecraft работают автономно.'}
   {nativeError?<button type="button" onClick={()=>setNativeError('')} aria-label="Скрыть уведомление">✕</button>:null}
- </div>:null}
- <main className={currentTab==='settings'?'main-settings':undefined}>{currentTab!=='settings'?<aside className="modes"><h1>Дисциплины</h1>{MODES.map((m,i)=>{const Icon=icons[i];return <button key={m.id} className={selected.id===m.id?'mode selected':'mode'} disabled={pending} onClick={()=>void send({type:'setMode',mode:m.id})}><Icon size={22}/><span>{m.name}</span><small>1v1</small></button>;})}<div className="season">{state.season?.name??'Сезон —'}</div></aside>:null}
- {currentTab==='play'?<><section className="arena"><div className="identity"><strong>{profile?.nickname??'Игрок'}</strong><span>{selected.name}</span></div><SkinPreview url={state.skinUrl} skinModel={state.skinModel?.toLowerCase()} rotation={rotation} onRotate={delta=>setRotation(value=>(value+delta+360)%360)} onReset={()=>setRotation(0)} onPalette={setPalette} animated={state.settings?.skinAnimationEnabled!==false} frameRate={state.settings?.lobbyFrameRate??60} windowActive={state.windowActive!==false}/></section><aside className="summary"><span className="eyebrow">Рейтинг режима</span><h2>{rating?(!rating.calibrated?'Калибровка':names[rating.tier]??rating.tier):'Нет данных'}</h2><div className="elo">{rating?.elo??'—'} <small>Elo</small></div>{rating&&!rating.calibrated?<><p>Калибровка: {rating.gamesPlayed} / 10</p><progress max={10} value={rating.gamesPlayed}/></>:null}<dl><dt>Матчи</dt><dd>{rating?.gamesPlayed??'—'}</dd><dt>Победы</dt><dd>{rating?.wins??'—'}</dd><dt>Поражения</dt><dd>{rating?.losses??'—'}</dd><dt>Винрейт</dt><dd>{winrate(rating?.wins,rating?.losses)}</dd></dl><div className="recent"><span>Последние матчи</span><div>{state.history?.items?.slice(0,5).map(r=><span key={r.matchId} title={resultName(r.result)} className={'result '+(r.result??'').toLowerCase()}>{resultName(r.result)}</span>)??'—'}</div>{state.history?.items?.length===0?'—':null}</div></aside></>:
- <section className={'detail'+(currentTab==='settings'?' settings-view':'')}>{currentTab!=='settings'?<div className="detail-title"><h1>{nav.find(n=>n[0]===currentTab)?.[1]}</h1><button disabled={pending||isPreview} onClick={()=>void send({type:'refresh'})}><RefreshCw size={17}/> Обновить</button></div>:null}
- {currentTab==='profile'?<><div className="profile-overview"><div><h2>{profile?.nickname??'Профиль недоступен'}</h2><p>Страна: {flag(profile?.countryCode)} {profile?.countryCode??'Не указана'}</p><p>Регистрация: {date(profile?.createdAt)}</p><p>ID игрока: {profile?.playerId??'—'}</p></div><div className="profile-avatar"><SkinPreview url={state.skinUrl} skinModel={state.skinModel?.toLowerCase()} rotation={rotation} onRotate={delta=>setRotation(value=>(value+delta+360)%360)} onReset={()=>setRotation(0)} onPalette={setPalette} animated={state.settings?.skinAnimationEnabled!==false} frameRate={state.settings?.lobbyFrameRate??60} windowActive={state.windowActive!==false}/></div></div><form onSubmit={e=>{e.preventDefault();void send({type:'setCountry',countryCode:country.toUpperCase()});}}><label>Код страны <input value={country} onChange={e=>setCountry(e.target.value)} maxLength={2} pattern="[A-Za-z]{2}" placeholder="KG" required/></label><button disabled={pending||isPreview}>Сохранить</button></form><h2>Рейтинги</h2>{state.ratings?.items?.length?<table><thead><tr><th>Дисциплина</th><th>Elo</th><th>Тир</th><th>Винрейт</th></tr></thead><tbody>{state.ratings.items.map(r=><tr key={r.modeId}><td>{MODES.find(m=>m.id===r.modeId)?.name??r.modeId}</td><td>{r.elo}</td><td>{r.tier.calibrating||r.matchesPlayed<10?'Калибровка':names[r.tier.name]??r.tier.name}</td><td>{winrate(r.wins,r.losses)}</td></tr>)}</tbody></table>:empty(state.ratingsStatus??(state.ratings?'READY':undefined),'Рейтингов пока нет')}</>:null}
+ </div>:null;
+ return <div className={'app '+(currentTab==='settings'?'settings-bg':'')+(reduced?' reduced':'')+(state.settings?.effectsQuality==='LOW'?' effects-low':'')} data-startup={startup.stage}>
+ <div className="lobby-video-layer" aria-hidden="true"><LobbyVideoBackground revealed={startup.stage==='revealing'||startup.revealed} cinematic={startup.cinematicStarted} reducedMotion={reduced||state.settings?.effectsQuality==='LOW'} enabled={state.settings?.videoEnabled!==false} paused={state.windowActive===false||currentTab==='settings'} onReady={()=>dispatchStartup({type:'video-ready'})} onRevealComplete={()=>dispatchStartup({type:'reveal-complete'})} onCinematicComplete={()=>dispatchStartup({type:'cinematic-complete'})}/></div>
+ {currentTab==='settings'?<div className="settings-surface" inert={!lobbyInteractive} aria-hidden={!lobbyInteractive}>{nativeNotice}<SettingsScreen state={state} pending={pending} preview={isPreview} controller={settingsController} submit={submitSettings} resolveFullscreen={resolveFullscreen} refreshing={refreshingSettings} onClose={()=>go('play')}/></div>:<div className={'lobby-surface'+(showContent?' is-visible':'')} inert={!lobbyInteractive} aria-hidden={!lobbyInteractive}>
+ <header><img src={logo} alt="Luminants"/><nav aria-label="Разделы">{nav.map(([id,label,Icon])=><button key={id} aria-current={currentTab===id?'page':undefined} className={currentTab===id?'selected':''} onClick={()=>go(id)}><Icon size={17}/>{label}</button>)}</nav><div className="header-actions"><span className="connection">{isPreview?'PREVIEW':state.phase==='ready'&&state.backendAvailable?'Подключено':state.connection??'Подключение'}</span><button aria-label="Выйти" title="Выйти" onClick={()=>void send({type:'exit'})}><LogOut size={20}/></button></div></header>{nativeNotice}
+
+ <main><aside className="modes"><h1>Дисциплины</h1>{MODES.map((m,i)=>{const Icon=icons[i];return <button key={m.id} className={selected.id===m.id?'mode selected':'mode'} disabled={pending} onClick={()=>void send({type:'setMode',mode:m.id})}><Icon size={22}/><span>{m.name}</span><small>1v1</small></button>;})}<div className="season">{state.season?.name??'Сезон —'}</div></aside>
+ {currentTab==='play'?<><section className="arena"><div className="identity"><strong>{profile?.nickname??'Игрок'}</strong><span>{selected.name}</span></div>{state.skinUrl&&lobbyInteractive?<Suspense fallback={null}><SkinPreview skinRevision={profile?.playerId??profile?.nickname} url={state.skinUrl} skinModel={state.skinModel?.toLowerCase()} rotation={rotation} onRotate={delta=>setRotation(value=>(value+delta+360)%360)} onReset={()=>setRotation(0)} animated={state.settings?.skinAnimationEnabled!==false} frameRate={state.settings?.lobbyFrameRate??60} windowActive={state.windowActive!==false}/></Suspense>:null}</section><aside className="summary"><span className="eyebrow">Рейтинг режима</span><h2>{rating?(!rating.calibrated?'Калибровка':names[rating.tier]??rating.tier):'Нет данных'}</h2><div className="elo">{rating?.elo??'—'} <small>Elo</small></div>{rating&&!rating.calibrated?<><p>Калибровка: {rating.gamesPlayed} / 10</p><progress max={10} value={rating.gamesPlayed}/></>:null}<dl><dt>Матчи</dt><dd>{rating?.gamesPlayed??'—'}</dd><dt>Победы</dt><dd>{rating?.wins??'—'}</dd><dt>Поражения</dt><dd>{rating?.losses??'—'}</dd><dt>Винрейт</dt><dd>{winrate(rating?.wins,rating?.losses)}</dd></dl><div className="recent"><span>Последние матчи</span><div>{state.history?.items?.slice(0,5).map(r=><span key={r.matchId} title={resultName(r.result)} className={'result '+(r.result??'').toLowerCase()}>{resultName(r.result)}</span>)??'—'}</div>{state.history?.items?.length===0?'—':null}</div></aside></>:
+ <section className="detail"><div className="detail-title"><h1>{nav.find(n=>n[0]===currentTab)?.[1]}</h1><button disabled={pending||isPreview} onClick={()=>void send({type:'refresh'})}><RefreshCw size={17}/> Обновить</button></div>
+ {currentTab==='profile'?<><div className="profile-overview"><div><h2>{profile?.nickname??'Профиль недоступен'}</h2><p>Страна: {flag(profile?.countryCode)} {profile?.countryCode??'Не указана'}</p><p>Регистрация: {date(profile?.createdAt)}</p><p>ID игрока: {profile?.playerId??'—'}</p></div><div className="profile-avatar">{state.skinUrl&&lobbyInteractive?<Suspense fallback={null}><SkinPreview skinRevision={profile?.playerId??profile?.nickname} url={state.skinUrl} skinModel={state.skinModel?.toLowerCase()} rotation={rotation} onRotate={delta=>setRotation(value=>(value+delta+360)%360)} onReset={()=>setRotation(0)} animated={state.settings?.skinAnimationEnabled!==false} frameRate={state.settings?.lobbyFrameRate??60} windowActive={state.windowActive!==false}/></Suspense>:null}</div></div><form onSubmit={e=>{e.preventDefault();void send({type:'setCountry',countryCode:country.toUpperCase()});}}><label>Код страны <input value={country} onChange={e=>setCountry(e.target.value)} maxLength={2} pattern="[A-Za-z]{2}" placeholder="KG" required/></label><button disabled={pending||isPreview}>Сохранить</button></form><h2>Рейтинги</h2>{state.ratings?.items?.length?<table><thead><tr><th>Дисциплина</th><th>Elo</th><th>Тир</th><th>Винрейт</th></tr></thead><tbody>{state.ratings.items.map(r=><tr key={r.modeId}><td>{MODES.find(m=>m.id===r.modeId)?.name??r.modeId}</td><td>{r.elo}</td><td>{r.tier.calibrating||r.matchesPlayed<10?'Калибровка':names[r.tier.name]??r.tier.name}</td><td>{winrate(r.wins,r.losses)}</td></tr>)}</tbody></table>:empty(state.ratingsStatus??(state.ratings?'READY':undefined),'Рейтингов пока нет')}</>:null}
  {currentTab==='leaderboard'?<>{(state.leaderboard?.items?.length?<table><thead><tr><th>Место</th><th>Игрок</th><th>Elo</th><th>Тир</th><th>Победы</th><th>Винрейт</th></tr></thead><tbody>{state.leaderboard.items.map(r=><tr key={r.rank+':'+r.nickname}><td>{r.position??r.rank}</td><td>{flag(r.countryCode)} {r.nickname}</td><td>{r.elo}</td><td>{r.tier?(r.tier.calibrating|| (r.matchesPlayed!==undefined&&r.matchesPlayed<10)?'Калибровка':names[r.tier.name]??r.tier.name):'—'}</td><td>{r.wins??'—'}</td><td>{winrate(r.wins,r.losses)}</td></tr>)}</tbody></table>:empty(state.leaderboardStatus??(state.leaderboard?'READY':undefined),'В этом режиме пока нет участников рейтинга'))}<div className="pagination"><button disabled={pending||state.leaderboardStatus==='LOADING'||page===0||isPreview} onClick={()=>void send({type:'setLeaderboardPage',page:page-1})}>Назад</button><span>Страница {page+1}</span><button disabled={pending||state.leaderboardStatus==='LOADING'||!canNext||isPreview} onClick={()=>void send({type:'setLeaderboardPage',page:page+1})}>Далее</button></div></>:null}
  {currentTab==='history'?(state.history?.items?.length?<table><thead><tr><th>Дата</th><th>Соперник</th><th>Результат</th><th>Технический итог</th><th>Elo до</th><th>Elo после</th><th>Δ Elo</th></tr></thead><tbody>{state.history.items.map(r=><tr key={r.matchId}><td>{date(r.finishedAt??r.startedAt)}</td><td>{r.opponent?.nickname??'—'}</td><td>{resultName(r.result)}</td><td>{r.finishReason??'—'}</td><td>{r.eloBefore??'—'}</td><td>{r.eloAfter??'—'}</td><td>{r.eloDelta??'—'}</td></tr>)}</tbody></table>:empty(state.historyStatus??(state.history?'READY':undefined),'Матчей пока нет')):null}
- {currentTab==='settings'?<SettingsScreen state={state} pending={pending} preview={isPreview} controller={settingsController} submit={(native,lobby)=>send({type:'applyOptions',native,lobby})} onClose={()=>go('play')}/>:null}
  </section>}</main>
  <footer className="lobby-footer"><div className="footer-user">{state.skinUrl==='/api/skin'?<div className="footer-head" aria-hidden="true"><img src={state.skinUrl} className="face" alt=""/><img src={state.skinUrl} className="hat" alt=""/></div>:null}<div className="footer-identity"><strong>{profile?.nickname??'LUMINANTS'}</strong><small>{flag(profile?.countryCode)} {profile?.countryCode??'COMPETITIVE'}</small></div></div><button className="footer-find" title="Матчмейкинг пока недоступен" disabled>FIND MATCH</button><div className="footer-shortcuts"><button onClick={()=>go('history')}>MATCH HISTORY</button><span>{state.season?.name??'SEASON —'}</span><small>{isPreview?'PREVIEW':state.backendAvailable?'● CONNECTED':'○ OFFLINE'}</small></div></footer>
  {panel&&isPreview?<div className="dev"><b>DEVELOPER PREVIEW</b><button onClick={()=>setDemo(n=>((n??0)+8)%9)}>‹</button><span>{demo===undefined?'Нейтральное':tiers[demo]}</span><button onClick={()=>setDemo(n=>((n??8)+1)%9)}>›</button><button onClick={()=>setDemo(undefined)}>Сброс</button></div>:null}
- </div>
- {leaveTarget?<div className='settings-leave-overlay' role='alertdialog' aria-modal='true' aria-label='Несохранённые изменения настроек'>
-  <div className='settings-leave-dialog'><h2>Несохранённые изменения</h2><p>Применить настройки или отменить изменения перед выходом?</p>
-   <div className='actions'><button onClick={()=>setLeaveTarget(null)}>Продолжить настройку</button>
-    <button onClick={()=>{settingsController.current?.discard();navigate(leaveTarget);setLeaveTarget(null);}}>Отменить изменения</button>
-    <button className='settings-apply' onClick={async()=>{const needsConfirmation=settingsController.current?.changesFullscreen();const ok=await settingsController.current?.apply();if(ok&&!needsConfirmation)navigate(leaveTarget);setLeaveTarget(null);}}>Применить</button>
-   </div>
-  </div>
- </div>:null}
+ </div>}
+ <ConfirmDialog open={leaveTarget!==null} onOpenChange={open=>{if(!open)setLeaveTarget(null);}} title="Несохранённые изменения" description="Применить настройки или отменить изменения перед выходом?">
+  <DialogCancel asChild><Button>Продолжить настройку</Button></DialogCancel>
+  <Button disabled={pending} onClick={()=>{if(leaveTarget){settingsController.current?.discard();navigate(leaveTarget);setLeaveTarget(null);}}}>Отменить изменения</Button>
+  <Button variant="default" disabled={pending} onClick={async()=>{const needsConfirmation=settingsController.current?.changesFullscreen();const ok=await settingsController.current?.apply();if(ok&&!needsConfirmation&&leaveTarget)navigate(leaveTarget);if(ok)setLeaveTarget(null);}}>Применить</Button>
+ </ConfirmDialog>
  <LoadingOverlay active={loadingActive} fullscreen title={loadingTitle} description={loadingDescription} playing={!reduced} timeMs={undefined} style={undefined}
   onEnterComplete={()=>dispatchStartup({type:'loading-enter-complete'})} onExitComplete={()=>dispatchStartup({type:'loading-exit-complete'})}/>
  {(authBlocked||initialIpcFailed)?<div className="overlay" role="alertdialog" aria-modal="true" aria-labelledby="auth-error-title"><div><img src={logo} alt="Luminants" className="auth-brand"/><h2 id="auth-error-title">{initialIpcFailed?"Нативный интерфейс недоступен":"Ошибка авторизации"}</h2><p role="alert">{initialIpcFailed?nativeError:authMessage}</p><button disabled={pending} onClick={()=>initialIpcFailed?window.location.reload():void send({type:'retry'})}>Повторить</button><button disabled={pending} onClick={()=>void send({type:'openLauncher'})}>Открыть Launcher</button><button disabled={pending} onClick={()=>void send({type:'exit'})}>Выйти</button></div></div>:null}
