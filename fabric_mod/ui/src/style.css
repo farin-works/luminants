@@ -57,6 +57,8 @@
 .lobby-surface{position:relative;z-index:1;min-height:100dvh;display:grid;grid-template-rows:auto 1fr auto;opacity:0;visibility:hidden;pointer-events:none;transition:opacity 420ms ease,visibility 420ms}
 .lobby-surface.is-visible{opacity:1;visibility:visible;pointer-events:auto}
 .lobby-surface[inert]{pointer-events:none}
+.native-notice{position:absolute;z-index:6;top:72px;right:4%;max-width:min(470px,92%);display:flex;align-items:center;gap:12px;padding:11px 14px;background:var(--lm-surface-solid);border:1px solid var(--lm-stroke-strong);color:var(--lm-muted);font-size:12px}
+.native-notice button{flex:none;padding:2px 6px}
 .app .overlay{z-index:10002}
 .reduced .lobby-surface{transition:none}
 @media(prefers-reduced-motion:reduce){.lobby-surface{transition:none}}

@@ -18,7 +18,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
@@ -27,8 +26,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Per-screen loopback-only web bridge. No external browser origin has access to
- * Luminants actions and no session token is sent to browser JavaScript.
+ * Per-screen loopback asset server. Native commands and private state never
+ * use HTTP; authenticated skin textures retain the same-origin cookie boundary.
  */
 final class LocalUiServer implements AutoCloseable {
     private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(
@@ -47,15 +46,10 @@ final class LocalUiServer implements AutoCloseable {
             Map.entry(".webm", "video/webm")
     );
     private static final String RESOURCE_ROOT = "assets/luminants/web/";
-    private static final int MAX_ACTION_BYTES = 4096;
-    private static final String ACTION_TOKEN_HEADER = "X-Luminants-Action-Token";
-
     private final LobbyRuntime lobby;
-    private final LobbyPerformance performance;
     private final HttpServer server;
     private final ExecutorService pool;
     private final String cookie;
-    private final String actionToken;
     private final String origin;
     private final HttpClient images = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
@@ -63,9 +57,8 @@ final class LocalUiServer implements AutoCloseable {
     private volatile byte[] cachedSkin;
     private volatile long skinCacheTime;
 
-    LocalUiServer(LobbyRuntime lobby, LobbyPerformance performance) throws IOException {
+    LocalUiServer(LobbyRuntime lobby) throws IOException {
         this.lobby = lobby;
-        this.performance = performance;
         try (InputStream index = LocalUiServer.class.getClassLoader().getResourceAsStream(RESOURCE_ROOT + "index.html")) {
             if (index == null) throw new IOException("Luminants UI assets missing: run pnpm build before Gradle");
         }
@@ -73,8 +66,6 @@ final class LocalUiServer implements AutoCloseable {
         SecureRandom random = new SecureRandom();
         random.nextBytes(secret);
         cookie = "lm_ui=" + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
-        random.nextBytes(secret);
-        actionToken = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 16);
         origin = "http://127.0.0.1:" + server.getAddress().getPort();
         pool = Executors.newCachedThreadPool(task -> {
@@ -110,63 +101,17 @@ final class LocalUiServer implements AutoCloseable {
                 reply(exchange, 404, "text/plain", new byte[0]);
                 return;
             }
-            if (path.equals("/api/state") || path.equals("/api/action") || path.equals("/api/skin")
-                    || path.equals("/api/perf")) {
+            if (path.equals("/api/skin")) {
                 if (!authorized(exchange)) {
                     reply(exchange, 403, "text/plain", new byte[0]);
                     return;
                 }
-                switch (path) {
-                    case "/api/state" -> {
-                        if (!method.equals("GET")) { reply(exchange, 405, "text/plain", new byte[0]); return; }
-                        JsonObject state = lobby.snapshot();
-                        state.addProperty("windowActive", performance.windowActive());
-                        state.add("performance", performance.snapshot());
-                        // Only authenticated, same-origin state requests receive the
-                        // per-screen anti-CSRF token. This is NOT a game/session credential.
-                        headers.set(ACTION_TOKEN_HEADER, actionToken);
-                        reply(exchange, 200, "application/json; charset=utf-8",
-                                state.toString().getBytes(StandardCharsets.UTF_8));
-                    }
-                    case "/api/perf" -> {
-                        if (!method.equals("GET")) { reply(exchange, 405, "text/plain", new byte[0]); return; }
-                        reply(exchange, 200, "application/json; charset=utf-8",
-                                performance.snapshot().toString().getBytes(StandardCharsets.UTF_8));
-                    }
-                    case "/api/action" -> {
-                        if (!method.equals("POST") || !acceptsActionHeaders(exchange.getRequestHeaders(), actionToken)
-                                || !"application/json".equalsIgnoreCase(String.valueOf(exchange.getRequestHeaders().getFirst("Content-Type")).split(";")[0])) {
-                            reply(exchange, 403, "text/plain", new byte[0]);
-                            return;
-                        }
-                        byte[] body;
-                        try (InputStream input = exchange.getRequestBody()) {
-                            body = input.readNBytes(MAX_ACTION_BYTES + 1);
-                        }
-                        if (body.length > MAX_ACTION_BYTES) {
-                            reply(exchange, 413, "text/plain", new byte[0]);
-                            return;
-                        }
-                        JsonObject action;
-                        try { action = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject(); }
-                        catch (RuntimeException invalid) {
-                            reply(exchange, 400, "text/plain", new byte[0]);
-                            return;
-                        }
-                        boolean accepted = lobby.action(action);
-                        reply(exchange, accepted ? 200 : 400, "application/json; charset=utf-8",
-                                (accepted ? "{\"ok\":true}" : "{\"ok\":false}").getBytes(StandardCharsets.UTF_8));
-                    }
-                    case "/api/skin" -> {
-                        if (!method.equals("GET") || !lobby.snapshot().get("authenticated").getAsBoolean()) {
-                            reply(exchange, 404, "text/plain", new byte[0]);
-                            return;
-                        }
-                        byte[] skin = skin();
-                        reply(exchange, skin == null ? 404 : 200, "image/png", skin == null ? new byte[0] : skin);
-                    }
-                    default -> { }
+                if (!method.equals("GET") || !lobby.snapshot().get("authenticated").getAsBoolean()) {
+                    reply(exchange, 404, "text/plain", new byte[0]);
+                    return;
                 }
+                byte[] skin = skin();
+                reply(exchange, skin == null ? 404 : 200, "image/png", skin == null ? new byte[0] : skin);
                 return;
             }
             if (!method.equals("GET") && !method.equals("HEAD")) {
@@ -225,19 +170,6 @@ final class LocalUiServer implements AutoCloseable {
                 .map(String::trim).anyMatch(cookie::equals)) return false;
         String originHeader = headers.getFirst("Origin");
         return originHeader == null || originHeader.equals(origin);
-    }
-
-    /** Chromium with MCEF's --disable-web-security can omit Origin on a same-origin POST.
-     * Never allow that omission to bypass CSRF protection: require a secret delivered
-     * only by the authenticated GET /api/state, and reject foreign fetch metadata.
-     */
-    static boolean acceptsActionHeaders(Headers headers, String expectedActionToken) {
-        String site = headers.getFirst("Sec-Fetch-Site");
-        if (site != null && !site.equals("same-origin") && !site.equals("none")) return false;
-        String supplied = headers.getFirst(ACTION_TOKEN_HEADER);
-        if (supplied == null || supplied.length() != expectedActionToken.length()) return false;
-        return MessageDigest.isEqual(expectedActionToken.getBytes(StandardCharsets.US_ASCII),
-                supplied.getBytes(StandardCharsets.US_ASCII));
     }
 
     private byte[] skin() {

@@ -11,14 +11,26 @@ const ready={phase:'READY',connection:'CONNECTED',authenticated:true,backendAvai
   tier:{name:'DEBUTANT',level:-1,calibrating:true,luminant:false}}]},
  settings:{reducedMotion:true},historyStatus:'EMPTY',leaderboardStatus:'EMPTY'};
 
-async function render(snapshot){
+async function render(snapshot,interaction=''){
  const server=createServer(async(req,res)=>{
-  if(req.url==='/api/state'){
-   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(snapshot));return;
-  }
   const path=req.url==='/'?'index.html':req.url.slice(1);
   try{
-   const body=await readFile(new URL(path,root));
+   let body=await readFile(new URL(path,root));
+   if(path==='index.html'){
+    const fixture=JSON.stringify(snapshot).replaceAll('<','\\u003c');
+    const script=`<script>
+     window.luminantsQuery=({request,onSuccess})=>{
+      const {command}=JSON.parse(request);
+      const state=${fixture};
+      const result=command==='performance.get'?{minecraftFps:60}:state;
+      queueMicrotask(()=>onSuccess(JSON.stringify({ok:true,data:result})));
+      return 1;
+     };
+     window.luminantsCancelQuery=()=>{};
+     ${interaction}
+     </script>`;
+    body=Buffer.from(body.toString().replace('</head>',script+'</head>'));
+   }
    const mediaType=path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'text/html';
    res.setHeader('Content-Type',mediaType);res.end(body);
   }catch{res.statusCode=404;res.end();}
@@ -33,7 +45,7 @@ async function render(snapshot){
   let html='';child.stdout.on('data',data=>html+=data);
   const code=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});
   assert.equal(code,0);
-  return html;
+  return html.replace(/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/g,'');
  }finally{server.close();}
 }
 
@@ -56,4 +68,15 @@ test('READY without verified profile leaves the lobby inaccessible',async()=>{
  assert.doesNotMatch(html,/data-startup="ready"/);
  assert.doesNotMatch(html,/class="lobby-surface is-visible"/);
  assert.match(html,/class="lobby-surface" inert="" aria-hidden="true"/);
+});
+
+test('backend outage keeps local settings available without an auth bypass',async()=>{
+ const offline={...ready,phase:'ERROR',connection:'ERROR',authenticated:false,backendAvailable:false,
+  error:{code:'BACKEND_UNAVAILABLE',message:'Platform temporarily offline'}};
+ const html=await render(offline,`setTimeout(()=>{
+  document.querySelector('header nav button:last-child')?.click();
+ },1200);`);
+ assert.match(html,/Настройки сохранены|Параметры Minecraft и интерфейса Luminants/);
+ assert.match(html,/Платформа временно недоступна/);
+ assert.doesNotMatch(html,/Ошибка авторизации/);
 });

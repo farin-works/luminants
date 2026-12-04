@@ -1,100 +1,40 @@
 /**
- * Live, non-destructive test of the local Java<->React bridge inside the
- * already-running Minecraft client. No Ely.by tokens, password or username
- * are requested or logged. Restores the initial selected mode and tab.
+ * Read-only resource smoke test for a running Minecraft lobby's loopback URL.
+ * Native commands are deliberately unavailable over HTTP: exercise those
+ * through the real MCEF UI, not through Node fetch or an emulated cefQuery.
  *
- * node scripts/smoke_live_lobby.mjs http://127.0.0.1:<native-ui-port>
+ * node scripts/smoke_live_lobby.mjs http://127.0.0.1:<port>
  */
 import assert from 'node:assert/strict';
 
 const base = process.argv[2] ?? '';
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base)) {
-  console.error('Expected the running Minecraft native UI origin (http://127.0.0.1:<port>)');
+  console.error('Expected a running Minecraft UI asset origin (http://127.0.0.1:<port>)');
   process.exitCode = 2;
 } else {
-  const client = new AbortController();
-  const cookieResponse = await fetch(base + '/', {signal: AbortSignal.timeout(6000)});
-  assert.equal(cookieResponse.status, 200, 'Native UI must serve its bundled HTML');
-  const cookie = cookieResponse.headers.get('set-cookie')?.split(';')[0];
-  assert.match(cookie ?? '', /^lm_ui=[A-Za-z0-9_-]+$/, 'Missing per-screen session cookie');
+  const page = await fetch(base + '/', {signal: AbortSignal.timeout(6000)});
+  assert.equal(page.status, 200, 'Bundled HTML must be available');
+  assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'self'/);
+  const cookie = page.headers.get('set-cookie')?.split(';')[0] ?? '';
+  assert.match(cookie, /^lm_ui=[A-Za-z0-9_-]+$/, 'Per-screen protected skin cookie');
+  const html = await page.text();
+  assert.match(html, /assets\/index-[^"]+\.js/);
 
-  const headers = {Cookie: cookie, Origin: base};
-  let actionToken;
-  const state = async () => {
-    const response = await fetch(base + '/api/state', {
-      headers, signal: AbortSignal.timeout(6000), cache: 'no-store'
+  const skinWithoutCookie = await fetch(base + '/api/skin', {signal: AbortSignal.timeout(6000)});
+  assert.equal(skinWithoutCookie.status, 403, 'Private skin requires the screen cookie');
+
+  for (const endpoint of ['/api/state', '/api/perf']) {
+    const response = await fetch(base + endpoint, {
+      headers: {Cookie: cookie}, signal: AbortSignal.timeout(6000)
     });
-    assert.equal(response.status, 200);
-    actionToken = response.headers.get('X-Luminants-Action-Token');
-    assert.match(actionToken ?? '', /^[A-Za-z0-9_-]{43}$/, 'Missing protected action CSRF token');
-    return response.json();
-  };
-  const action = async (data, status = 200, missingOrigin = false) => {
-    if (!actionToken) await state();
-    const actionHeaders = {...headers, 'Content-Type': 'application/json', 'X-Luminants-Action-Token': actionToken};
-    if (missingOrigin) delete actionHeaders.Origin;
-    const response = await fetch(base + '/api/action', {
-      method: 'POST',
-      headers: actionHeaders,
-      body: JSON.stringify(data), signal: AbortSignal.timeout(6000)
-    });
-    assert.equal(response.status, status, data.type + ' HTTP status');
-    return response;
-  };
-
-  const before = await state();
-  let error;
-  try {
-    assert.equal(before.phase, 'READY', 'Real Ely.by verification must finish before this test');
-    assert.equal(before.connection, 'CONNECTED');
-    assert.equal(before.authenticated, true);
-    assert.equal(before.backendAvailable, true);
-    assert.ok(before.profile?.nickname, 'Backend profile must be loaded');
-    assert.equal(before.ratingsStatus, 'READY');
-    assert.equal(before.modes?.items?.length, 5);
-    assert.doesNotMatch(JSON.stringify(before), /access[_Tt]oken|session[Tt]oken|Bearer\s/i);
-
-    const modes = ['vanilla_end_game', 'sumo', 'boxing', 'uhc', 'pot_nodebuff'];
-    for (const mode of modes) {
-      await action({type: 'setMode', mode});
-      const next = await state();
-      assert.equal(next.selectedMode, mode);
-      assert.equal(next.currentRating?.modeId, mode);
-      assert.equal(next.authenticated, true);
-    }
-
-    await action({type: 'setTab', tab: 'PROFILE'});
-    assert.equal((await state()).selectedTab, 'PROFILE');
-    await action({type: 'setTab', tab: 'LEADERBOARD'});
-    assert.equal((await state()).selectedTab, 'LEADERBOARD');
-    await action({type: 'setTab', tab: 'HISTORY'});
-    assert.equal((await state()).selectedTab, 'HISTORY');
-    // MCEF Chromium can omit Origin on same-origin POST. Its per-screen
-    // HttpOnly cookie and action CSRF token must still allow navigation.
-    await action({type: 'setTab', tab: 'SETTINGS'}, 200, true);
-    assert.equal((await state()).selectedTab, 'SETTINGS');
-
-    await action({type: 'queue.join', modeId: 'sumo'}, 400);
-    await action({type: 'match.found', opponent: 'Fixture'}, 400);
-
-    const skin = await fetch(base + '/api/skin', {
-      headers, signal: AbortSignal.timeout(9000)
-    });
-    assert.equal(skin.status, 200, 'Verified Ely.by skin fetch');
-    assert.equal(skin.headers.get('content-type'), 'image/png');
-    const png = new Uint8Array(await skin.arrayBuffer());
-    assert.deepEqual(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
-    console.log('PASS: real Ely.by READY, backend snapshot, five modes, three tabs, live skin, queue/match actions rejected');
-  } catch (failure) {
-    error = failure;
-  } finally {
-    // Leave the player's locally persisted selections exactly as they were.
-    if (before.selectedMode) {
-      await action({type: 'setMode', mode: before.selectedMode}).catch(() => {});
-    }
-    if (before.selectedTab) {
-      await action({type: 'setTab', tab: before.selectedTab}).catch(() => {});
-    }
+    assert.equal(response.status, 404, endpoint + ' must not expose private state');
   }
-  if (error) throw error;
+  const obsoleteAction = await fetch(base + '/api/action', {
+    method: 'POST', headers: {Cookie: cookie, 'Content-Type': 'application/json'},
+    body: JSON.stringify({type:'exit'}), signal: AbortSignal.timeout(6000)
+  });
+  assert.equal(obsoleteAction.status, 405, 'HTTP action bridge must be removed');
+
+  console.log('PASS: packaged HTML and CSP, protected skin, no HTTP commands/state/performance');
+  console.log('Next: test native commands, settings, skin rendering and shutdown inside actual MCEF.');
 }

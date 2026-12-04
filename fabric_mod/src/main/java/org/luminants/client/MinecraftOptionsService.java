@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The client thread alone reads/writes Minecraft Options. HTTP workers consume
+ * The client thread alone reads/writes Minecraft Options. IPC requests consume
  * immutable JSON snapshots and submit a finite, typed allowlist of changes.
  */
 final class MinecraftOptionsService {
@@ -86,7 +86,7 @@ final class MinecraftOptionsService {
     }
 
     // Called only on Minecraft's client thread (once per UI tick and after apply).
-    void refresh() {
+    boolean refresh() {
         Options options = minecraft.options;
         JsonObject fields = new JsonObject();
         for (Def def : DEFINITIONS) {
@@ -119,7 +119,9 @@ final class MinecraftOptionsService {
         }
         JsonObject next = new JsonObject();
         next.add("fields", fields);
+        boolean changed = !next.equals(current);
         current = next;
+        return changed;
     }
 
     private static void addValue(JsonObject target, String name, Object value) {

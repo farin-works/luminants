@@ -122,7 +122,7 @@ export function SettingsScreen({state,pending,preview,controller,submit,onClose}
     setMessage('Настройки сохранены в Minecraft и Luminants.');
     if(Object.prototype.hasOwnProperty.call(native,'fullscreen'))
      setFullscreenConfirmation({before:baseline.native.fullscreen===true});
-   }else setMessage('Не удалось применить изменения. Проверьте доступность Minecraft.');
+   }else setMessage('Настройки не применены. Проверьте значения параметров и повторите попытку.');
    return ok;
   }finally{busy.current=false;}
  };

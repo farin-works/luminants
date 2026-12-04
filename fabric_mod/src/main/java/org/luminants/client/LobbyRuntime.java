@@ -12,7 +12,6 @@ import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Thread-safe state boundary between native Minecraft/networking and the browser.
@@ -48,7 +47,6 @@ final class LobbyRuntime implements AutoCloseable {
     private volatile boolean verified;
     private volatile boolean closed;
     private volatile long updateVersion;
-    private double playerRotation;
 
     LobbyRuntime(Minecraft minecraft) {
         this.minecraft = minecraft;
@@ -81,7 +79,7 @@ final class LobbyRuntime implements AutoCloseable {
 
     /** Called by LuminantsScreen on the game thread. Vanilla edits are reflected here. */
     void refreshNativeOptions() {
-        nativeOptions.refresh();
+        if (nativeOptions.refresh()) synchronized (lock) { updateVersion++; }
     }
 
     void phase(String phase) {
@@ -272,109 +270,71 @@ final class LobbyRuntime implements AutoCloseable {
         }
     }
 
-    /** All commands are restricted to an explicit allowlist; queue/matches never enter this API. */
-    boolean action(JsonObject request) {
-        if (closed || request == null || !request.has("type")) return false;
+    long version() { return updateVersion; }
+
+    /** Called on the Minecraft thread. Network callbacks never grant access to game actions. */
+    CompletableFuture<Boolean> action(JsonObject request) {
+        if (closed || request == null || !request.has("type")) return CompletableFuture.completedFuture(false);
         try {
             String type = request.get("type").getAsString();
             switch (type) {
-                case "retry" -> { realtime.retry(); return true; }
+                case "retry" -> { realtime.retry(); return CompletableFuture.completedFuture(true); }
                 case "setMode" -> {
                     String mode = jsonString(request, "mode");
-                    if (!LobbySettings.MODES.contains(mode)) return false;
+                    if (!LobbySettings.MODES.contains(mode)) return CompletableFuture.completedFuture(false);
                     settings.setMode(mode);
                     synchronized (lock) { leaderboardPage = 0; }
                     if (verified) refreshModeData();
                     synchronized (lock) { updateVersion++; }
-                    return true;
+                    return CompletableFuture.completedFuture(true);
                 }
                 case "setLeaderboardPage" -> {
-                    if (!request.has("page")) return false;
+                    if (!request.has("page")) return CompletableFuture.completedFuture(false);
                     int page = request.get("page").getAsInt();
-                    if (page < 0 || page > 1000) return false;
+                    if (page < 0 || page > 1000) return CompletableFuture.completedFuture(false);
                     synchronized (lock) { leaderboardPage = page; }
                     if (verified) refreshModeData();
                     synchronized (lock) { updateVersion++; }
-                    return true;
+                    return CompletableFuture.completedFuture(true);
                 }
                 case "setTab" -> {
                     String tab = jsonString(request, "tab");
-                    if (!Set.of("PLAY", "PROFILE", "LEADERBOARD", "SETTINGS", "HISTORY").contains(tab)) return false;
+                    if (!Set.of("PLAY", "PROFILE", "LEADERBOARD", "SETTINGS", "HISTORY").contains(tab)) return CompletableFuture.completedFuture(false);
                     settings.setTab(tab);
                     synchronized (lock) { updateVersion++; }
-                    return true;
+                    return CompletableFuture.completedFuture(true);
                 }
                 case "refresh" -> {
                     if (verified) refreshPublicData();
-                    return true;
+                    return CompletableFuture.completedFuture(true);
                 }
                 case "setCountry" -> {
-                    updateCountry(jsonString(request, "countryCode"));
-                    return true;
-                }
-                case "setSetting" -> {
-                    String key = jsonString(request, "key");
-                    boolean ok = settings.set(key, request);
-                    if (ok) synchronized (lock) { updateVersion++; }
-                    return ok;
+                    String country = jsonString(request, "countryCode");
+                    if (!verified || !country.matches("[A-Z]{2}")) return CompletableFuture.completedFuture(false);
+                    updateCountry(country);
+                    return CompletableFuture.completedFuture(true);
                 }
                 case "applyOptions" -> {
                     JsonObject nativeChanges = request.has("native") && request.get("native").isJsonObject()
                             ? request.getAsJsonObject("native").deepCopy() : null;
                     JsonObject lobbyChanges = request.has("lobby") && request.get("lobby").isJsonObject()
                             ? request.getAsJsonObject("lobby").deepCopy() : null;
-                    if (nativeChanges == null || lobbyChanges == null) return false;
-                    // The HTTP worker only queues this job. It never inspects Options,
-                    // renderer state or other non-thread-safe Minecraft objects.
-                    CompletableFuture<Boolean> applied = new CompletableFuture<>();
-                    minecraft.execute(() -> {
-                        try {
-                            if (applied.isCancelled() || closed) return;
-                            if (!settings.validateBatch(lobbyChanges) || !nativeOptions.validate(nativeChanges)) {
-                                applied.complete(false);
-                                return;
-                            }
-                            if (!nativeOptions.apply(nativeChanges)) {
-                                applied.complete(false);
-                                return;
-                            }
-                            boolean ok = settings.applyBatch(lobbyChanges);
-                            if (ok) synchronized (lock) { updateVersion++; }
-                            applied.complete(ok);
-                        } catch (RuntimeException failure) {
-                            applied.complete(false);
-                        }
-                    });
-                    try {
-                        return applied.get(5, TimeUnit.SECONDS);
-                    } catch (Exception interrupted) {
-                        applied.cancel(false);
-                        if (interrupted instanceof InterruptedException) Thread.currentThread().interrupt();
-                        return false;
-                    }
-                }
-                case "rotatePlayer" -> {
-                    double delta = request.has("delta") ? request.get("delta").getAsDouble() : 0;
-                    if (!Double.isFinite(delta) || Math.abs(delta) > 180) return false;
-                    synchronized (lock) {
-                        playerRotation = ((playerRotation + delta) % 360 + 360) % 360;
-                        updateVersion++;
-                    }
-                    return true;
-                }
-                case "resetPlayerRotation" -> {
-                    synchronized (lock) { playerRotation = 0; updateVersion++; }
-                    return true;
+                    if (nativeChanges == null || lobbyChanges == null
+                            || !settings.validateBatch(lobbyChanges) || !nativeOptions.validate(nativeChanges))
+                        return CompletableFuture.completedFuture(false);
+                    if (!nativeOptions.apply(nativeChanges)) return CompletableFuture.completedFuture(false);
+                    boolean ok = settings.applyBatch(lobbyChanges);
+                    if (ok) synchronized (lock) { updateVersion++; }
+                    return CompletableFuture.completedFuture(ok);
                 }
                 case "exit", "openLauncher" -> {
-                    Minecraft minecraft = Minecraft.getInstance();
                     minecraft.execute(() -> LuminantsClient.handleUiNavigation(type));
-                    return true;
+                    return CompletableFuture.completedFuture(true);
                 }
-                default -> { return false; }
+                default -> { return CompletableFuture.completedFuture(false); }
             }
         } catch (RuntimeException invalid) {
-            return false;
+            return CompletableFuture.completedFuture(false);
         }
     }
 
@@ -404,7 +364,6 @@ final class LobbyRuntime implements AutoCloseable {
             output.addProperty("ratingsStatus", ratingsStatus);
             output.addProperty("historyStatus", historyStatus);
             output.addProperty("leaderboardStatus", leaderboardStatus);
-            output.addProperty("playerRotation", playerRotation);
             output.addProperty("leaderboardPage", leaderboardPage);
             output.addProperty("skinUrl", verified ? "/api/skin" : "");
             output.addProperty("skinModel", skinModel);

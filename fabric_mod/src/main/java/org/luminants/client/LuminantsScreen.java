@@ -29,6 +29,7 @@ public final class LuminantsScreen extends Screen {
     private final LobbyRuntime runtime;
     private final LobbyPerformance performance = new LobbyPerformance();
     private LocalUiServer localUi;
+    private NativeUiBridge nativeUi;
     private MCEFBrowser browser;
     private boolean browserInitializationPending;
     private String initializationError;
@@ -45,7 +46,7 @@ public final class LuminantsScreen extends Screen {
         samplePerformance();
         if (localUi == null) {
             try {
-                localUi = new LocalUiServer(runtime, performance);
+                localUi = new LocalUiServer(runtime);
             } catch (IOException failure) {
                 initializationError = "Luminants UI не найден. Соберите fabric_mod/ui перед запуском.";
                 return;
@@ -69,15 +70,25 @@ public final class LuminantsScreen extends Screen {
                     }
                     MCEFBrowser created = null;
                     try {
-                        String url = localUi.url();
-                        if (Boolean.getBoolean("luminants.debug.perf")) url += "?perf=1";
-                        created = api.createBrowser(url, false);
+                        // MCEF returns a created browser backed by a shared CefClient.
+                        // Attach our router before loading the document where its JS
+                        // functions are injected.
+                        created = api.createBrowser("about:blank", false);
+                        nativeUi = new NativeUiBridge(created.getCefBrowser(), localUi, runtime, performance);
                         performance.attach(created.getCefBrowser(), System.nanoTime());
                         created.resize(physicalWidth(), physicalHeight());
                         created.setFocus(true);
                         browser = created;
-                    } catch (RuntimeException failed) {
+                        String url = localUi.url();
+                        if (Boolean.getBoolean("luminants.debug.perf")) url += "?perf=1";
+                        created.getCefBrowser().loadURL(url);
+                    } catch (RuntimeException | LinkageError failed) {
                         performance.detach();
+                        if (nativeUi != null) {
+                            try { nativeUi.close(); }
+                            catch (RuntimeException | LinkageError ignored) { }
+                            nativeUi = null;
+                        }
                         if (created != null) {
                             try {
                                 created.close();
@@ -95,6 +106,7 @@ public final class LuminantsScreen extends Screen {
     public void tick() {
         samplePerformance();
         runtime.refreshNativeOptions();
+        if (nativeUi != null) nativeUi.tick();
     }
 
     /** Read by the client-only frame limiter mixin while this is the active screen. */
@@ -169,9 +181,15 @@ public final class LuminantsScreen extends Screen {
         browser = null;
         LocalUiServer closingUi = localUi;
         localUi = null;
+        NativeUiBridge closingNative = nativeUi;
+        nativeUi = null;
         try {
             performance.detach();
-            if (closingBrowser != null) closingBrowser.close();
+            try {
+                if (closingNative != null) closingNative.close();
+            } finally {
+                if (closingBrowser != null) closingBrowser.close();
+            }
         } finally {
             if (closingUi != null) closingUi.close();
         }

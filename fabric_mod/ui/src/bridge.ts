@@ -8,41 +8,125 @@ export type SettingValue=boolean|number|string;
 export interface NativeOptionField {section:'display'|'graphics'|'controls'|'sound';label:string;kind:'boolean'|'integer'|'number'|'select';value:SettingValue;defaultValue:SettingValue;available:boolean;restartRequired:boolean;min?:number;max?:number;step?:number;choices?:string[]}
 export interface RawRating {modeId:string;elo:number;matchesPlayed:number;wins:number;losses:number;tier:{name:string;level:number;cadet?:number;calibrating:boolean;luminant:boolean}}
 export function normalizeRating(r?:RawRating):Rating|undefined {return r?{modeId:r.modeId,elo:r.elo,tier:r.tier.calibrating||r.matchesPlayed<10?'CALIBRATION':r.tier.name,calibrated:!r.tier.calibrating&&r.matchesPlayed>=10,gamesPlayed:r.matchesPlayed,wins:r.wins,losses:r.losses,isLuminant:r.tier.luminant}:undefined;}
-export interface RawState {phase:Phase;nativePhase?:string;authenticated?:boolean;leaderboardPage?:number;connection?:string;error?:string|{code?:string;message?:string}|null;account?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};selectedMode?:string;profile?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};ratings?:{items:RawRating[]};currentRating?:RawRating;modes?:{items:{id:string;name:string}[]};leaderboard?:{items:{position?:number;rank:number;nickname:string;elo:number;countryCode?:string;wins?:number;losses?:number;matchesPlayed?:number;winrate?:number;tier?:{name:string;calibrating:boolean}}[];limit?:number;offset?:number;total?:number};history?:{items:{matchId:string;mode:string;result:string;eloDelta?:number;eloBefore?:number|null;eloAfter?:number|null;finishReason?:string|null;finishedAt?:string;startedAt?:string;opponent?:{nickname:string}}[]};selectedTab?:Tab;playerRotation?:number;version?:number;ratingsStatus?:string;profileStatus?:string;historyStatus?:string;leaderboardStatus?:string;skinUrl?:string;skinModel?:string;season?:{name:string};settings?:{reducedMotion?:boolean;musicVolume?:number;uiVolume?:number;musicEnabled?:boolean;effectsQuality?:string;lobbyFrameRate?:number;videoEnabled?:boolean;skinAnimationEnabled?:boolean};nativeOptions?:{fields:Record<string,NativeOptionField>};performance?:{minecraftFps?:number;cefPaintFps?:number|null;browserFrameLimit?:number|null;browserTargetFrameLimit?:number};windowActive?:boolean;backendAvailable?:boolean;playerPreview?:{native?:boolean;palette?:Palette}}
-export type Action={type:'retry'|'openLauncher'|'exit'|'refresh'|'resetPlayerRotation'}|{type:'setMode';mode:ModeId}|{type:'setTab';tab:Tab}|{type:'setCountry';countryCode:string}|{type:'setSetting';key:string;value:SettingValue}|{type:'applyOptions';native:Record<string,SettingValue>;lobby:Record<string,SettingValue>}|{type:'rotatePlayer';delta:number}|{type:'setLeaderboardPage';page:number};
+export interface Performance {minecraftFps?:number;cefPaintFps?:number|null;browserFrameLimit?:number|null;browserTargetFrameLimit?:number|null;windowActive?:boolean}
+export interface RawState {phase:Phase;nativePhase?:string;authenticated?:boolean;leaderboardPage?:number;connection?:string;error?:string|{code?:string;message?:string}|null;account?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};selectedMode?:string;profile?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};ratings?:{items:RawRating[]};currentRating?:RawRating;modes?:{items:{id:string;name:string}[]};leaderboard?:{items:{position?:number;rank:number;nickname:string;elo:number;countryCode?:string;wins?:number;losses?:number;matchesPlayed?:number;winrate?:number;tier?:{name:string;calibrating:boolean}}[];limit?:number;offset?:number;total?:number};history?:{items:{matchId:string;mode:string;result:string;eloDelta?:number;eloBefore?:number|null;eloAfter?:number|null;finishReason?:string|null;finishedAt?:string;startedAt?:string;opponent?:{nickname:string}}[]};selectedTab?:Tab;version?:number;ratingsStatus?:string;profileStatus?:string;historyStatus?:string;leaderboardStatus?:string;skinUrl?:string;skinModel?:string;season?:{name:string};settings?:{reducedMotion?:boolean;musicVolume?:number;uiVolume?:number;musicEnabled?:boolean;effectsQuality?:string;lobbyFrameRate?:number;videoEnabled?:boolean;skinAnimationEnabled?:boolean};nativeOptions?:{fields:Record<string,NativeOptionField>};performance?:Performance;windowActive?:boolean;backendAvailable?:boolean}
+export type Action={type:'retry'|'openLauncher'|'exit'|'refresh'}|{type:'setMode';mode:ModeId}|{type:'setLeaderboardPage';page:number}|{type:'setCountry';countryCode:string}|{type:'applyOptions';native:Record<string,SettingValue>;lobby:Record<string,SettingValue>};
 export const initialState:RawState={phase:'connecting',nativePhase:'INITIALIZING',selectedMode:MODES[0].id};
 export const previewState:RawState={phase:'ready',connection:'preview',selectedMode:MODES[0].id,settings:{reducedMotion:false},backendAvailable:false};
 export const isPreview=import.meta.env.DEV;
-// An ephemeral, per-screen anti-CSRF token, not an Ely.by or backend credential.
-// Acquired via authenticated /api/state, never stored or put in the URL.
-let actionToken:string|null=null;
-export async function requestState(action?:Action,signal?:AbortSignal):Promise<RawState>{
- if(action&&!actionToken)await requestState(undefined,signal);
- if(action&&!actionToken)throw new Error('Локальный интерфейс: отсутствует подтверждение действия');
- const response=await fetch(action?'./api/action':'./api/state',{
-  method:action?'POST':'GET',
-  headers:action?{'Content-Type':'application/json','X-Luminants-Action-Token':actionToken!}:undefined,
-  body:action?JSON.stringify(action.type==='setTab'?{...action,tab:action.tab.toUpperCase()}:action):undefined,
-  credentials:'same-origin',cache:'no-store',signal
- });
- if(response.status===403)actionToken=null;
- if(!response.ok)throw new Error('Локальный интерфейс: HTTP '+response.status);
- if(!action){
-  const token=response.headers.get('X-Luminants-Action-Token');
-  actionToken=token&&/^[A-Za-z0-9_-]{43}$/.test(token)?token:null;
- }
- const raw=await response.json();
- if(action&&raw.ok===true)return requestState(undefined,signal);
- const state=decodeState(raw);
- if(!['verifying','connecting','ready','reconnecting','error'].includes(state.phase))throw new Error('Некорректное состояние интерфейса');
- return state;
+
+export class NativeBridgeError extends Error {
+ constructor(public readonly code:string,message:string){super(message);this.name='NativeBridgeError';}
 }
+type Command=
+ |'state.get'|'performance.get'|'settings.get'|'settings.apply'|'settings.saveTab'
+ |'lobby.setMode'|'lobby.setLeaderboardPage'|'profile.setCountry'|'profile.refresh'
+ |'backend.retry'|'game.exit'|'launcher.open';
+interface QueryRequest {request:string;persistent?:boolean;onSuccess:(result:string)=>void;onFailure:(code:number,message:string)=>void}
+type QueryWindow=Window & {
+ luminantsQuery?:(request:QueryRequest)=>number;
+ luminantsCancelQuery?:(id:number)=>void;
+};
+type Response<T>={ok:true;data:T}|{ok:false;error:{code:string;message:string}};
+
+/** JCEF installs this function only in the owned main-frame context. */
+function invoke<T>(command:Command,args:Record<string,unknown>={},signal?:AbortSignal):Promise<T>{
+ return new Promise((resolve,reject)=>{
+  const ipc=window as QueryWindow;
+  if(typeof ipc.luminantsQuery!=='function'){
+   reject(new NativeBridgeError('IPC_UNAVAILABLE','Нативный интерфейс Minecraft недоступен.'));return;
+  }
+  if(signal?.aborted){reject(new NativeBridgeError('IPC_CANCELLED','Запрос отменён.'));return;}
+  let queryId:number|undefined;
+  let settled=false;
+  const complete=(callback:()=>void)=>{
+   if(settled)return;
+   settled=true;
+   signal?.removeEventListener('abort',cancel);
+   callback();
+  };
+  const cancel=()=>{
+   if(queryId!==undefined)ipc.luminantsCancelQuery?.(queryId);
+   complete(()=>reject(new NativeBridgeError('IPC_CANCELLED','Запрос отменён.')));
+  };
+  signal?.addEventListener('abort',cancel,{once:true});
+  try{
+   queryId=ipc.luminantsQuery({
+    request:JSON.stringify({command,args}),
+    onSuccess:raw=>complete(()=>{
+     try{
+      const result=JSON.parse(raw) as Response<T>;
+      if(result.ok===true)resolve(result.data);
+      else reject(new NativeBridgeError(result.error?.code??'NATIVE_ERROR',result.error?.message??'Ошибка выполнения команды.'));
+     }catch(error){reject(error instanceof NativeBridgeError?error:new NativeBridgeError('INVALID_RESPONSE','Некорректный ответ Minecraft.'));}
+    }),
+    onFailure:(code,message)=>complete(()=>reject(new NativeBridgeError(
+     code===403?'UNTRUSTED_CONTEXT':'IPC_ERROR',
+     code===403?'Недоверенный документ интерфейса.':message||'Не удалось выполнить нативный запрос.'
+    )))
+   });
+  }catch{complete(()=>reject(new NativeBridgeError('IPC_ERROR','Не удалось отправить команду Minecraft.')));}
+ });
+}
+
 export function decodeState(raw:Record<string,unknown>):RawState {
  const phase=String(raw.phase).toUpperCase();
  const connection=String(raw.connection??'').toUpperCase();
  const normalized:Phase=phase==='ERROR'?'error':connection==='RECONNECTING'||phase==='RECONNECTING'?'reconnecting':phase==='READY'?'ready':/ELYBY|IDENTITY|VERIFY/.test(phase)?'verifying':'connecting';
  return {...raw,phase:normalized,nativePhase:phase,selectedTab:typeof raw.selectedTab==='string'?raw.selectedTab.toLowerCase():undefined} as RawState;
 }
+
+function stateResult(promise:Promise<RawState>):Promise<RawState>{
+ return promise.then(raw=>decodeState(raw as unknown as Record<string,unknown>));
+}
+export const native={
+ lobby:{
+  getState:(signal?:AbortSignal)=>stateResult(invoke<RawState>('state.get',{},signal)),
+  getPerformance:()=>invoke<Performance>('performance.get'),
+  setMode:(mode:ModeId)=>stateResult(invoke<RawState>('lobby.setMode',{mode})),
+  setLeaderboardPage:(page:number)=>stateResult(invoke<RawState>('lobby.setLeaderboardPage',{page}))
+ },
+ settings:{
+  get:()=>stateResult(invoke<RawState>('settings.get')),
+  apply:(native:Record<string,SettingValue>,lobby:Record<string,SettingValue>)=>stateResult(invoke<RawState>('settings.apply',{native,lobby})),
+  saveTab:(tab:Tab)=>stateResult(invoke<RawState>('settings.saveTab',{tab:tab.toUpperCase()}))
+ },
+ profile:{
+  refresh:()=>stateResult(invoke<RawState>('profile.refresh')),
+  setCountry:(countryCode:string)=>stateResult(invoke<RawState>('profile.setCountry',{countryCode}))
+ },
+ backend:{retry:()=>stateResult(invoke<RawState>('backend.retry'))},
+ game:{exit:()=>stateResult(invoke<RawState>('game.exit'))},
+ launcher:{open:()=>stateResult(invoke<RawState>('launcher.open'))}
+};
+
+export function sendNative(action:Action):Promise<RawState>{
+ switch(action.type){
+  case 'retry':return native.backend.retry();
+  case 'openLauncher':return native.launcher.open();
+  case 'exit':return native.game.exit();
+  case 'refresh':return native.profile.refresh();
+  case 'setMode':return native.lobby.setMode(action.mode);
+  case 'setLeaderboardPage':return native.lobby.setLeaderboardPage(action.page);
+  case 'setCountry':return native.profile.setCountry(action.countryCode);
+  case 'applyOptions':return native.settings.apply(action.native,action.lobby);
+ }
+}
+export function subscribeNative(
+ onStatePatch:(changes:Partial<RawState>,version:number)=>void,
+ onPerformance:(performance:Performance)=>void
+):()=>void {
+ const handler=(event:Event)=>{
+  const detail=(event as CustomEvent<{kind?:string;payload?:Record<string,unknown>}>).detail;
+  if(!detail?.payload||typeof detail.payload!=='object')return;
+  if(detail.kind==='state'&&typeof detail.payload.version==='number'&&detail.payload.changes
+     &&typeof detail.payload.changes==='object')
+   onStatePatch(detail.payload.changes as Partial<RawState>,detail.payload.version);
+  else if(detail.kind==='performance')onPerformance(detail.payload as Performance);
+ };
+ window.addEventListener('luminants:native',handler);
+ return ()=>window.removeEventListener('luminants:native',handler);
+}
 export function applyPreview(state:RawState,action:Action):RawState {
- switch(action.type){case 'setMode':return {...state,selectedMode:action.mode};case 'setSetting':return {...state,settings:{...state.settings,[action.key]:action.value}};default:return state;}
+ switch(action.type){case 'setMode':return {...state,selectedMode:action.mode};default:return state;}
 }
