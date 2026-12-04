@@ -29,9 +29,21 @@ class NativeUiBridgeTest {
         assertTrue(NativeUiBridge.allowedCommand("game.exit"));
         assertTrue(NativeUiBridge.allowedCommand("settings.confirmFullscreen"));
         assertTrue(NativeUiBridge.allowedCommand("settings.revertFullscreen"));
+        assertTrue(NativeUiBridge.allowedCommand("lobby.startTestWorld"));
         assertFalse(NativeUiBridge.allowedCommand("process.execute"));
         assertFalse(NativeUiBridge.allowedCommand("filesystem.read"));
         assertFalse(NativeUiBridge.allowedCommand("queue.join"));
+    }
+
+    @Test void testWorldCommandAcceptsNoArguments() {
+        JsonObject args = new JsonObject();
+        assertTrue(NativeUiBridge.noTestWorldArgs(args));
+        args.addProperty("path", "../existing-world");
+        assertFalse(NativeUiBridge.noTestWorldArgs(args));
+        args.remove("path");
+        args.addProperty("name", "existing-world");
+        assertFalse(NativeUiBridge.noTestWorldArgs(args));
+        assertFalse(NativeUiBridge.noTestWorldArgs(null));
     }
 
     @Test void statePatchUsesActualSnapshotVersionAndMarksRemovedFields() {

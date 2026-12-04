@@ -23,6 +23,7 @@ final class LobbyRuntime implements AutoCloseable {
     private final LobbySettings settings;
     private final Minecraft minecraft;
     private final MinecraftOptionsService nativeOptions;
+    private final TestWorldService testWorld;
     private final FullscreenConfirmation fullscreenConfirmation = new FullscreenConfirmation(System::nanoTime);
     private final RealtimeClient realtime;
     private final User gameIdentity;
@@ -49,12 +50,15 @@ final class LobbyRuntime implements AutoCloseable {
     private volatile boolean closed;
     private volatile long updateVersion;
     private long settingsRevision;
+    private boolean testWorldPending;
+    private String testWorldError;
 
     LobbyRuntime(Minecraft minecraft) {
         this.minecraft = minecraft;
         Path file = minecraft.gameDirectory.toPath().resolve("config/luminants-ui.json");
         settings = new LobbySettings(file);
         nativeOptions = new MinecraftOptionsService(minecraft);
+        testWorld = new TestWorldService(minecraft, this);
         gameIdentity = minecraft.getUser();
         realtime = new RealtimeClient(this, gameIdentity);
     }
@@ -315,6 +319,35 @@ final class LobbyRuntime implements AutoCloseable {
         synchronized (lock) { errorMessage = message; updateVersion++; }
     }
 
+    boolean reserveTestWorld() {
+        return !closed && testWorld.reserve();
+    }
+
+    boolean canStartTestWorld() {
+        synchronized (lock) {
+            return testWorldAuthorized(closed, verified, realtime.isAuthorized(), phase, connection,
+                    profileStatus, jsonString(account, "nickname"));
+        }
+    }
+
+    static boolean testWorldAuthorized(boolean closed, boolean verified, boolean socketAuthorized,
+                                       String phase, String connection, String profileStatus, String nickname) {
+        return !closed && verified && socketAuthorized && "READY".equals(phase) && "CONNECTED".equals(connection)
+                && "READY".equals(profileStatus) && nickname != null && !nickname.isBlank();
+    }
+
+    void acknowledgeTestWorld() { testWorld.acknowledge(); }
+    void cancelTestWorld() { testWorld.cancel(); }
+    void tickTestWorld() { if (!closed) testWorld.tick(); }
+
+    void testWorldState(boolean pending, String error) {
+        synchronized (lock) {
+            testWorldPending = pending;
+            testWorldError = error;
+            updateVersion++;
+        }
+    }
+
     void skinModel(String nickname, String model) {
         if (!"slim".equals(model) && !"wide".equals(model)) return;
         synchronized (lock) {
@@ -415,6 +448,8 @@ final class LobbyRuntime implements AutoCloseable {
             output.addProperty("backendAvailable", verified && "CONNECTED".equals(connection));
             output.addProperty("version", updateVersion);
             output.addProperty("settingsRevision", settingsRevision);
+            output.addProperty("testWorldPending", testWorldPending);
+            output.addProperty("testWorldError", testWorldError);
             var confirmation = fullscreenConfirmation.pending();
             output.add("fullscreenConfirmation", confirmation == null ? null : confirmation.asJson());
             if (errorCode != null || errorMessage != null) {

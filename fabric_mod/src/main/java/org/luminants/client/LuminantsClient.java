@@ -46,7 +46,10 @@ public final class LuminantsClient implements ClientModInitializer {
                 firstTitle = false;
                 minecraft.gui.setScreen(new LuminantsScreen(runtime));
             }
-            if (runtime != null) lobbyMusic.tick(minecraft, runtime);
+            if (runtime != null) {
+                runtime.tickTestWorld();
+                lobbyMusic.tick(minecraft, runtime);
+            }
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(minecraft -> {
             lobbyMusic.stop(minecraft);

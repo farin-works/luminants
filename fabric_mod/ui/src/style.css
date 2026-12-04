@@ -60,5 +60,12 @@
 .native-notice{position:absolute;z-index:6;top:72px;right:4%;max-width:min(470px,92%);display:flex;align-items:center;gap:12px;padding:11px 14px;background:var(--lm-surface-solid);border:1px solid var(--lm-stroke-strong);color:var(--lm-muted);font-size:12px}
 .native-notice button{flex:none;padding:2px 6px}
 .app .overlay{z-index:10002}
+.world-loading{position:fixed;inset:0;z-index:10004;display:grid;place-items:center;background:rgba(8,9,13,.86);text-align:center;padding:24px}
+.world-loading>div{display:grid;justify-items:center;gap:13px;max-width:540px}
+.world-loading h2{margin:0;font-size:24px;letter-spacing:.075em;font-weight:800}
+.world-loading p{margin:0;color:var(--lm-fg);font-size:14px}
+.world-loading small{color:var(--lm-muted);font-size:11px;text-transform:uppercase;letter-spacing:.10em}
+.world-loading-spinner{display:block;width:34px;height:34px;border:2px solid var(--lm-stroke-strong);border-top-color:var(--lm-accent);border-radius:50%;animation:world-loading-spin .9s linear infinite}
+@keyframes world-loading-spin{to{transform:rotate(360deg)}}
 .reduced .lobby-surface{transition:none}
 @media(prefers-reduced-motion:reduce){.lobby-surface{transition:none}}

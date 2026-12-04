@@ -270,6 +270,8 @@ public final class LuminantsScreen extends Screen {
         // Root lobby cannot be closed with Escape.
     }
 
+    boolean isDisposed() { return disposed; }
+
     @Override
     public void removed() {
         if (disposed) return;

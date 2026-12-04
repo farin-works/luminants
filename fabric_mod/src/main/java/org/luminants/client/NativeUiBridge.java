@@ -31,7 +31,7 @@ final class NativeUiBridge implements AutoCloseable {
     private static final Set<String> COMMANDS = Set.of(
             "state.get", "performance.get", "settings.get", "settings.apply",
             "settings.confirmFullscreen", "settings.revertFullscreen",
-            "lobby.setMode", "lobby.setLeaderboardPage", "profile.setCountry",
+            "lobby.setMode", "lobby.setLeaderboardPage", "lobby.startTestWorld", "profile.setCountry",
             "profile.refresh", "backend.retry", "game.exit", "launcher.open"
     );
 
@@ -212,6 +212,16 @@ final class NativeUiBridge implements AutoCloseable {
         if ("performance.get".equals(command)) {
             return CompletableFuture.completedFuture(success(performance.snapshot()));
         }
+        if ("lobby.startTestWorld".equals(command)) {
+            if (!noTestWorldArgs(args)) return CompletableFuture.completedFuture(error("VALIDATION_ERROR", "Команда не принимает параметры."));
+            if (!runtime.reserveTestWorld()) return CompletableFuture.completedFuture(error("TEST_WORLD_UNAVAILABLE", "Сейчас нельзя создать тестовый мир."));
+            try {
+                return CompletableFuture.completedFuture(success(snapshot()));
+            } catch (RuntimeException | LinkageError failure) {
+                runtime.cancelTestWorld();
+                throw failure;
+            }
+        }
 
         JsonObject action = new JsonObject();
         switch (command) {
@@ -269,6 +279,8 @@ final class NativeUiBridge implements AutoCloseable {
         }
     }
 
+    static boolean noTestWorldArgs(JsonObject args) { return args != null && args.isEmpty(); }
+
     private final class RouterHandler extends CefMessageRouterHandlerAdapter {
         @Override
         public boolean onQuery(CefBrowser caller, CefFrame frame, long id, String request,
@@ -305,6 +317,10 @@ final class NativeUiBridge implements AutoCloseable {
                 payload = JsonParser.parseString(request).getAsJsonObject();
                 command = payload.get("command").getAsString();
                 args = payload.has("args") ? payload.getAsJsonObject("args") : new JsonObject();
+                if ("lobby.startTestWorld".equals(command) && (!payload.get("command").isJsonPrimitive()
+                        || !payload.getAsJsonPrimitive("command").isString() || payload.keySet().stream()
+                        .anyMatch(key -> !"command".equals(key) && !"args".equals(key))))
+                    throw new IllegalArgumentException("Unexpected test world request field");
             } catch (RuntimeException invalid) {
                 callback.success(error("INVALID_REQUEST", "Некорректный формат команды.").toString());
                 return true;
@@ -324,14 +340,21 @@ final class NativeUiBridge implements AutoCloseable {
             }
             response.whenComplete((result, failure) -> {
                 pending.remove(id, response);
-                if (closed.get() || response.isCancelled()) return;
+                boolean acceptedTestWorld = failure == null && "lobby.startTestWorld".equals(command)
+                        && result.get("ok").getAsBoolean();
+                if (closed.get() || response.isCancelled()) {
+                    if (acceptedTestWorld) runtime.cancelTestWorld();
+                    return;
+                }
                 try {
                     callback.success(failure == null ? result.toString()
                             : error("NATIVE_ERROR", "Нативная операция не выполнена.").toString());
+                    if (acceptedTestWorld) runtime.acknowledgeTestWorld();
                     if (failure == null && "state.get".equals(command) && result.get("ok").getAsBoolean()
                             && initialSnapshotReceived.compareAndSet(false, true))
                         LOGGER.info("Native UI initial state IPC handshake accepted");
                 } catch (RuntimeException | LinkageError ignored) {
+                    if (acceptedTestWorld) runtime.cancelTestWorld();
                     // The browser may have closed while Chromium dispatched the response.
                 }
             });
@@ -349,7 +372,10 @@ final class NativeUiBridge implements AutoCloseable {
                         return;
                     }
                     dispatch(command, args).whenComplete((result, failure) -> {
-                        if (failure == null) response.complete(result);
+                        if (failure == null) {
+                            if (!response.complete(result) && "lobby.startTestWorld".equals(command)
+                                    && result.get("ok").getAsBoolean()) runtime.cancelTestWorld();
+                        }
                         else response.completeExceptionally(failure);
                     });
                 } catch (RuntimeException | LinkageError failure) {

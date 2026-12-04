@@ -21,13 +21,14 @@ async function render(snapshot,interaction='',respond=true,failCommand=''){
     const script=`<script>
      let currentSnapshot=${fixture};
      window.luminantsQuery=({request,onSuccess,onFailure})=>{
-      const {command}=JSON.parse(request);
+      const {command,args}=JSON.parse(request);
       const state=currentSnapshot;
+      if(command==='lobby.startTestWorld')document.documentElement.dataset.worldRequest=JSON.stringify({command,args});
       if(command===${JSON.stringify(failCommand)}){
        queueMicrotask(()=>onFailure(503,'Нативное действие временно недоступно'));
        return 1;
       }
-      const result=command==='performance.get'?{minecraftFps:60}:state;
+      const result=command==='performance.get'?{minecraftFps:60}:command==='lobby.startTestWorld'?{...state,testWorldPending:true}:state;
       if(${respond})queueMicrotask(()=>onSuccess(JSON.stringify({ok:true,data:result})));
       return 1;
      };
@@ -62,7 +63,7 @@ test('production lobby unlocks only with a verified Java session',async()=>{
  assert.match(html,/1120/);
  assert.match(html,/6 \/ 10/);
  assert.match(html,/66.7%/);
- assert.match(html,/class="footer-find" title="Матчмейкинг пока недоступен" disabled=""/);
+ assert.match(html,/class="footer-find" title="Временно: создаёт новый локальный Superflat-мир \(Survival, Normal\)"/);
  assert.match(html,/MATCH HISTORY/);
  assert.doesNotMatch(html,/Дебютант|DEBUTANT/);
  assert.doesNotMatch(html,/DEVELOPER PREVIEW/);
@@ -115,6 +116,25 @@ test('navigation changes only the current lobby session',async()=>{
  assert.match(html,/Параметры Minecraft и интерфейса Luminants/);
  assert.doesNotMatch(html,/Нативное действие временно недоступно/);
  assert.doesNotMatch(html,/id="auth-error-title"/);
+});
+
+test('production FIND MATCH calls the typed no-args native world command once',async()=>{
+ const html=await render(ready,`setTimeout(function requestWhenReady(){
+  const button=document.querySelector('.footer-find');
+  if(!button||button.disabled)return setTimeout(requestWhenReady,100);
+  button.click();button.click();
+ },100);`);
+ assert.match(html,/data-world-request="\{&quot;command&quot;:&quot;lobby.startTestWorld&quot;,&quot;args&quot;:\{\}\}"/);
+ assert.match(html,/СОЗДАНИЕ ЛОКАЛЬНОГО МИРА/);
+ assert.match(html,/class="lobby-surface is-visible"[^>]*inert=""/);
+});
+
+test('late world creation failure remains visible after the lobby browser is recreated',async()=>{
+ const html=await render({...ready,testWorldPending:false,testWorldError:'Ошибка запуска встроенного сервера'});
+ assert.match(html,/data-startup="ready"/);
+ assert.match(html,/Не удалось создать тестовый мир: Ошибка запуска встроенного сервера/);
+ assert.match(html,/class="footer-find"/);
+ assert.doesNotMatch(html,/class="world-loading"/);
 });
 
 test('a revision heartbeat restores state after a dropped patch event',async()=>{
