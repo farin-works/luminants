@@ -57,6 +57,7 @@ class LocalUiSecurityTest {
             var home = http.send(HttpRequest.newBuilder(root).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, home.statusCode());
+            assertTrue(server.documentServed());
             assertTrue(home.body().contains("Luminants"));
             assertTrue(home.headers().firstValue("Set-Cookie").orElse("").startsWith("lm_ui="));
             var directIndex = http.send(HttpRequest.newBuilder(root.resolve("/index.html")).GET().build(),

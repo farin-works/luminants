@@ -10,6 +10,8 @@ import org.cef.browser.CefFrame;
 import org.cef.browser.CefMessageRouter;
 import org.cef.callback.CefQueryCallback;
 import org.cef.handler.CefMessageRouterHandlerAdapter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.util.Set;
@@ -23,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * They never contain an Ely.by credential or expose arbitrary Java methods.
  */
 final class NativeUiBridge implements AutoCloseable {
-    private static final System.Logger LOGGER = System.getLogger(NativeUiBridge.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(NativeUiBridge.class);
     private static final int MAX_QUERY_LENGTH = 16 * 1024;
     private static final int MAX_PENDING = 64;
     private static final Set<String> COMMANDS = Set.of(
@@ -32,7 +34,7 @@ final class NativeUiBridge implements AutoCloseable {
             "profile.refresh", "backend.retry", "game.exit", "launcher.open"
     );
 
-    private final CefBrowser browser;
+    private volatile CefBrowser browser;
     private final CefClient client;
     private final CefMessageRouter router;
     private final RouterHandler handler = new RouterHandler();
@@ -42,14 +44,14 @@ final class NativeUiBridge implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean initialSnapshotReceived = new AtomicBoolean();
     private final AtomicBoolean untrustedRequestReported = new AtomicBoolean();
+    private final AtomicBoolean queryReceived = new AtomicBoolean();
     private final ConcurrentHashMap<Long, CompletableFuture<?>> pending = new ConcurrentHashMap<>();
     private long sentVersion = -1;
     private long lastPerformanceEvent;
     private JsonObject lastState;
 
-    NativeUiBridge(CefBrowser browser, LocalUiServer resources, LobbyRuntime runtime, LobbyPerformance performance) {
-        this.browser = browser;
-        this.client = browser.getClient();
+    NativeUiBridge(CefClient client, LocalUiServer resources, LobbyRuntime runtime, LobbyPerformance performance) {
+        this.client = client;
         this.runtime = runtime;
         this.performance = performance;
         this.trustedOrigin = URI.create(resources.url());
@@ -69,13 +71,25 @@ final class NativeUiBridge implements AutoCloseable {
         router = created;
     }
 
+    /** Bind the owned browser before its blank page navigates to the UI. */
+    void attachBrowser(CefBrowser owned) {
+        if (closed.get() || browser != null || owned == null || owned.getClient() != client)
+            throw new IllegalStateException("Cannot bind Luminants IPC to this browser");
+        browser = owned;
+    }
+
     boolean initialSnapshotReceived() { return initialSnapshotReceived.get(); }
+
+    String handshakeDiagnostic() {
+        if (!queryReceived.get()) return "NO_QUERY";
+        return untrustedRequestReported.get() ? "UNTRUSTED_CONTEXT" : "NO_STATE_RESPONSE";
+    }
 
     /** Called on the Minecraft client thread; no synchronous JCEF request waits. */
     void tick() {
         // Event listeners are installed during React mounting; the first cefQuery
         // is the main-frame handshake. Never drop the first event on about:blank.
-        if (closed.get() || !initialSnapshotReceived.get()) return;
+        if (closed.get() || browser == null || !initialSnapshotReceived.get()) return;
         long version = runtime.version();
         if (sentVersion != version) {
             JsonObject next = runtime.snapshot();
@@ -112,9 +126,17 @@ final class NativeUiBridge implements AutoCloseable {
         return state;
     }
 
+    /** The native ID is stable even when JCEF supplies a different Java wrapper. */
+    private boolean ownedBrowser(CefBrowser candidate) {
+        CefBrowser current = browser;
+        return !closed.get() && candidate != null && current != null
+                && candidate.getClient() == client && current.getIdentifier() > 0
+                && candidate.getIdentifier() == current.getIdentifier();
+    }
+
     /** Only the exact main document of the browser created by this screen may call Java. */
     boolean trusted(CefBrowser caller, CefFrame frame) {
-        if (closed.get() || caller != browser || frame == null || !frame.isValid() || !frame.isMain()) return false;
+        if (!ownedBrowser(caller) || frame == null || !frame.isValid() || !frame.isMain()) return false;
         return trustedDocument(frame.getURL(), trustedOrigin) && trustedDocument(caller.getURL(), trustedOrigin);
     }
 
@@ -137,7 +159,7 @@ final class NativeUiBridge implements AutoCloseable {
     static boolean allowedCommand(String command) { return COMMANDS.contains(command); }
 
     private boolean emit(String kind, JsonObject payload) {
-        if (closed.get()) return false;
+        if (closed.get() || browser == null) return false;
         try {
             CefFrame frame = browser.getMainFrame();
             if (!trusted(browser, frame)) return false;
@@ -220,10 +242,11 @@ final class NativeUiBridge implements AutoCloseable {
         public boolean onQuery(CefBrowser caller, CefFrame frame, long id, String request,
                                boolean persistent, CefQueryCallback callback) {
             // MCEF may share CefClient with other browsers. Leave their queries untouched.
-            if (caller != browser) return false;
+            if (!ownedBrowser(caller)) return false;
+            queryReceived.set(true);
             if (!trusted(caller, frame)) {
                 if (untrustedRequestReported.compareAndSet(false, true))
-                    LOGGER.log(System.Logger.Level.WARNING, "Rejected native UI query from an untrusted document");
+                    LOGGER.warn("Rejected native UI query from an untrusted document");
                 callback.failure(403, "UNTRUSTED_CONTEXT");
                 return true;
             }
@@ -275,7 +298,7 @@ final class NativeUiBridge implements AutoCloseable {
                             : error("NATIVE_ERROR", "Нативная операция не выполнена.").toString());
                     if (failure == null && "state.get".equals(command) && result.get("ok").getAsBoolean()
                             && initialSnapshotReceived.compareAndSet(false, true))
-                        LOGGER.log(System.Logger.Level.INFO, "Native UI initial state IPC handshake accepted");
+                        LOGGER.info("Native UI initial state IPC handshake accepted");
                 } catch (RuntimeException | LinkageError ignored) {
                     // The browser may have closed while Chromium dispatched the response.
                 }
@@ -301,7 +324,7 @@ final class NativeUiBridge implements AutoCloseable {
 
         @Override
         public void onQueryCanceled(CefBrowser caller, CefFrame frame, long id) {
-            if (caller != browser) return;
+            if (!ownedBrowser(caller)) return;
             CompletableFuture<?> response = pending.remove(id);
             if (response != null) response.cancel(false);
         }
@@ -313,7 +336,7 @@ final class NativeUiBridge implements AutoCloseable {
         pending.values().forEach(request -> request.cancel(false));
         pending.clear();
         try {
-            router.cancelPending(browser, handler);
+            if (browser != null) router.cancelPending(browser, handler);
         } finally {
             try {
                 client.removeMessageRouter(router);

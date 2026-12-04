@@ -24,6 +24,7 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Per-screen loopback asset server. Native commands and private state never
@@ -51,6 +52,8 @@ final class LocalUiServer implements AutoCloseable {
     private final ExecutorService pool;
     private final String cookie;
     private final String origin;
+    private final AtomicBoolean documentLoaded = new AtomicBoolean();
+    private final AtomicBoolean javascriptLoaded = new AtomicBoolean();
     private final HttpClient images = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -79,6 +82,8 @@ final class LocalUiServer implements AutoCloseable {
     }
 
     String url() { return origin + "/"; }
+    boolean documentServed() { return documentLoaded.get(); }
+    boolean javascriptServed() { return javascriptLoaded.get(); }
 
     private void handle(HttpExchange exchange) throws IOException {
         try {
@@ -151,6 +156,8 @@ final class LocalUiServer implements AutoCloseable {
                 exchange.sendResponseHeaders(200, -1);
                 return;
             }
+            if (path.equals("/index.html")) documentLoaded.set(true);
+            if (path.endsWith(".js")) javascriptLoaded.set(true);
             serveRange(exchange, contentType, bytes);
         } catch (RuntimeException runtime) {
             try { reply(exchange, 500, "text/plain", new byte[0]); }

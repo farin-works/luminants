@@ -5,6 +5,9 @@ import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import net.dimaskama.mcef.api.MCEFApi;
 import net.dimaskama.mcef.api.MCEFBrowser;
+import org.luminants.client.mixin.McefClientAccessor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -26,9 +29,10 @@ import java.util.concurrent.CompletionException;
  * presentation and pointer/keyboard input; backend identity remains in Java.
  */
 public final class LuminantsScreen extends Screen {
-    private static final System.Logger LOGGER = System.getLogger(LuminantsScreen.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(LuminantsScreen.class);
     private static final int MAX_DOCUMENT_LOAD_ATTEMPTS = 3;
-    private static final long DOCUMENT_RETRY_NANOS = 4_000_000_000L;
+    private static final long DOCUMENT_RETRY_NANOS = 7_000_000_000L;
+    private static final long HANDSHAKE_TIMEOUT_NANOS = 30_000_000_000L;
     private final LobbyRuntime runtime;
     private final LobbyPerformance performance = new LobbyPerformance();
     private LocalUiServer localUi;
@@ -77,11 +81,13 @@ public final class LuminantsScreen extends Screen {
                     }
                     MCEFBrowser created = null;
                     try {
-                        // MCEF returns a created browser backed by a shared CefClient.
-                        // Attach our router before loading the document where its JS
-                        // functions are injected.
+                        // MCEF calls createImmediately() before returning a browser.
+                        // Install the message router on its shared client BEFORE
+                        // creating that browser, so the renderer gets luminantsQuery.
+                        nativeUi = new NativeUiBridge(
+                                ((McefClientAccessor) api).luminants$getCefClient(), localUi, runtime, performance);
                         created = api.createBrowser("about:blank", false);
-                        nativeUi = new NativeUiBridge(created.getCefBrowser(), localUi, runtime, performance);
+                        nativeUi.attachBrowser(created.getCefBrowser());
                         performance.attach(created.getCefBrowser(), System.nanoTime());
                         created.resize(physicalWidth(), physicalHeight());
                         created.setFocus(true);
@@ -90,8 +96,9 @@ public final class LuminantsScreen extends Screen {
                         // The MCEF wrapper calls createImmediately(), but CEF creates
                         // the native browser asynchronously. N_LoadURL before that
                         // callback is a no-op. Navigate from tick once it has an ID.
-                        LOGGER.log(System.Logger.Level.INFO, "Luminants MCEF browser created; awaiting native document");
+                        LOGGER.info("Luminants MCEF browser created; awaiting native document");
                     } catch (RuntimeException | LinkageError failed) {
+                        LOGGER.warn("Luminants MCEF browser setup failed: {}", failed.getClass().getSimpleName());
                         performance.detach();
                         if (nativeUi != null) {
                             try { nativeUi.close(); }
@@ -125,24 +132,37 @@ public final class LuminantsScreen extends Screen {
         if (nativeUi.initialSnapshotReceived()) {
             if (!ipcReadyReported) {
                 ipcReadyReported = true;
-                LOGGER.log(System.Logger.Level.INFO, "Luminants native UI IPC ready");
+                LOGGER.info("Luminants native UI IPC ready");
             }
             return;
         }
         long now = System.nanoTime();
-        if (now < nextDocumentLoadNanos) return;
-        if (documentLoadAttempts >= MAX_DOCUMENT_LOAD_ATTEMPTS) {
-            initializationError = "Не удалось подключить интерфейс Chromium к Minecraft.";
-            LOGGER.log(System.Logger.Level.WARNING, "Native UI document never completed its IPC handshake");
+        if (now - browserCreatedNanos >= HANDSHAKE_TIMEOUT_NANOS) {
+            String reason = !localUi.documentServed() ? "HTML_NOT_LOADED"
+                    : !localUi.javascriptServed() ? "JS_NOT_LOADED" : nativeUi.handshakeDiagnostic();
+            initializationError = switch (reason) {
+                case "HTML_NOT_LOADED" -> "Chromium не загрузил страницу Luminants.";
+                case "JS_NOT_LOADED" -> "Chromium не загрузил скрипты Luminants.";
+                case "NO_QUERY" -> "Chromium не создал канал IPC Luminants.";
+                case "UNTRUSTED_CONTEXT" -> "Chromium отклонил проверку документа Luminants.";
+                default -> "Chromium не завершил обмен данными с Minecraft.";
+            };
+            LOGGER.warn("Native UI handshake failed: {}", reason);
             return;
         }
+        if (now < nextDocumentLoadNanos || documentLoadAttempts >= MAX_DOCUMENT_LOAD_ATTEMPTS) return;
+        // Once Chromium has fetched React's JavaScript or sent a query, allow
+        // that page to finish initializing. Repeated loadURL calls would cancel
+        // the pending promise and recreate its renderer context every 4 seconds.
+        if (documentLoadAttempts > 0 && (localUi.javascriptServed()
+                || !"NO_QUERY".equals(nativeUi.handshakeDiagnostic()))) return;
         try {
             var cef = browser.getCefBrowser();
             // A valid native browser ID confirms onAfterCreated has run.
             if (cef.getIdentifier() <= 0) {
                 if (now - browserCreatedNanos > 12_000_000_000L) {
                     initializationError = "Chromium не завершил создание браузера.";
-                    LOGGER.log(System.Logger.Level.WARNING, "MCEF browser creation timed out");
+                    LOGGER.warn("MCEF browser creation timed out");
                 }
                 return;
             }
@@ -151,10 +171,10 @@ public final class LuminantsScreen extends Screen {
             documentLoadAttempts++;
             nextDocumentLoadNanos = now + DOCUMENT_RETRY_NANOS;
             cef.loadURL(url);
-            LOGGER.log(System.Logger.Level.INFO, "Requested Luminants UI document in native browser (attempt " + documentLoadAttempts + ")");
+            LOGGER.info("Requested Luminants UI document in native browser (attempt {})", documentLoadAttempts);
         } catch (RuntimeException | LinkageError failure) {
             initializationError = "Не удалось загрузить страницу Luminants.";
-            LOGGER.log(System.Logger.Level.WARNING, "Native UI document navigation failed");
+            LOGGER.warn("Native UI document navigation failed");
         }
     }
 
