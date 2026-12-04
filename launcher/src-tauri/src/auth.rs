@@ -1,7 +1,9 @@
-//! Ely.by Yggdrasil authentication. All secrets live in the operating system
+//! Ely.by OAuth and Yggdrasil authentication. All secrets live in the operating system
 //! credential store; the only disk state is per-player onboarding consent.
 //!
 //! Do not derive Debug or Serialize for GameSession, or expose it through IPC.
+
+mod oauth;
 
 use rand::RngCore;
 use reqwest::{redirect::Policy, Client, StatusCode};
@@ -32,6 +34,7 @@ pub struct AuthService {
     // Serialize all credential-store and account operations, including
     // profile switches and token rotation, within this launcher process.
     gate: Mutex<()>,
+    oauth: oauth::Flow,
 }
 
 #[derive(Clone, Serialize, PartialEq, Eq)]
@@ -58,10 +61,23 @@ struct Profile {
     name: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum AuthProvider {
+    #[default]
+    ElyByYggdrasil,
+    ElyByOAuth,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Credentials {
     version: u8,
+    #[serde(default)]
+    provider: AuthProvider,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_at: Option<u64>,
     client_token: String,
     #[serde(default)]
     access_token: Option<String>,
@@ -114,6 +130,9 @@ impl Credentials {
         rand::rngs::OsRng.fill_bytes(&mut entropy);
         Self {
             version: 1,
+            provider: AuthProvider::ElyByYggdrasil,
+            refresh_token: None,
+            expires_at: None,
             client_token: hex::encode(entropy),
             access_token: None,
             profile: None,
@@ -128,6 +147,18 @@ impl Credentials {
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit())
             && self.access_token.as_deref().is_none_or(valid_access_token)
+            && match self.provider {
+                AuthProvider::ElyByYggdrasil => {
+                    self.refresh_token.is_none() && self.expires_at.is_none()
+                }
+                AuthProvider::ElyByOAuth => {
+                    self.access_token.is_some()
+                        && self
+                            .refresh_token
+                            .as_deref()
+                            .is_some_and(valid_access_token)
+                }
+            }
             && match (&self.access_token, &self.profile) {
                 (Some(_), Some(profile)) => valid_profile(profile),
                 (None, None) => true,
@@ -138,6 +169,9 @@ impl Credentials {
     fn clear_session(&mut self) {
         self.access_token = None;
         self.profile = None;
+        self.provider = AuthProvider::ElyByYggdrasil;
+        self.refresh_token = None;
+        self.expires_at = None;
     }
 }
 
@@ -161,6 +195,7 @@ impl AuthService {
             client,
             config_directory,
             gate: Mutex::new(()),
+            oauth: oauth::Flow::default(),
         })
     }
 
@@ -245,6 +280,7 @@ impl AuthService {
             }
             .into());
         }
+        credentials.clear_session();
         credentials.access_token = Some(access_token);
         credentials.profile = Some(profile);
         // A new token must be persisted before the caller sees AUTHENTICATED.
@@ -305,7 +341,11 @@ impl AuthService {
         };
         // Clear locally even if the server is down. This prevents an offline
         // logout from leaving an apparently active account in the launcher.
-        let invalidate_result = if let Some(token) = credentials.access_token.as_deref() {
+        let invalidate_result = if credentials.provider == AuthProvider::ElyByOAuth {
+            self.oauth_revoke(&credentials)
+                .await
+                .map_err(|_| "REMOTE_LOGOUT_FAILED")
+        } else if let Some(token) = credentials.access_token.as_deref() {
             match self
                 .post(
                     "/auth/invalidate",
@@ -346,6 +386,9 @@ impl AuthService {
     }
 
     async fn refresh_and_validate(&self, credentials: Credentials) -> Result<Credentials, String> {
+        if credentials.provider == AuthProvider::ElyByOAuth {
+            return self.oauth_refresh(credentials).await;
+        }
         refresh_and_validate_with(
             credentials,
             |route, body| self.post(route, body),
@@ -637,6 +680,9 @@ fn refreshed_credentials(previous: &Credentials, body: &[u8]) -> Result<Credenti
     }
     Ok(Credentials {
         version: 1,
+        provider: AuthProvider::ElyByYggdrasil,
+        refresh_token: None,
+        expires_at: None,
         client_token: previous.client_token.clone(),
         access_token: Some(token),
         profile: Some(profile),
@@ -680,36 +726,125 @@ fn service_error(status: StatusCode) -> &'static str {
     }
 }
 
+// Windows Credential Manager limits an individual secret to 2560 bytes. Store
+// binary UTF-8 rather than UTF-16 and atomically switch a short root record to
+// a fresh set of keyring-only chunks when credentials exceed that limit.
+const KEYRING_CHUNK_BYTES: usize = 2000;
+const KEYRING_MAX_CHUNKS: usize = 32;
+const KEYRING_CHUNK_PREFIX: &str = "luminants-credentials-v2:";
+
+fn chunk_manifest(raw: &[u8]) -> Option<(&str, usize)> {
+    let raw = std::str::from_utf8(raw)
+        .ok()?
+        .strip_prefix(KEYRING_CHUNK_PREFIX)?;
+    let (generation, count) = raw.split_once(':')?;
+    let count: usize = count.parse().ok()?;
+    if generation.len() != 32
+        || !generation.bytes().all(|b| b.is_ascii_hexdigit())
+        || !(2..=KEYRING_MAX_CHUNKS).contains(&count)
+    {
+        return None;
+    }
+    Some((generation, count))
+}
+fn chunk_entry(generation: &str, index: usize) -> Result<keyring::Entry, &'static str> {
+    keyring::Entry::new(
+        KEYRING_SERVICE,
+        &format!("{KEYRING_USER}-{generation}-{index}"),
+    )
+    .map_err(|_| "KEYRING_ERROR")
+}
+fn cleanup_chunks(generation: &str, count: usize) {
+    for index in 0..count {
+        if let Ok(entry) = chunk_entry(generation, index) {
+            let _ = entry.delete_credential();
+        }
+    }
+}
+fn decode_credentials(raw: &[u8]) -> Result<Credentials, &'static str> {
+    let credentials: Credentials =
+        serde_json::from_slice(raw).map_err(|_| "CREDENTIALS_CORRUPT")?;
+    if !credentials.valid() {
+        return Err("CREDENTIALS_CORRUPT");
+    }
+    Ok(credentials)
+}
 async fn read_credentials() -> Result<Option<Credentials>, String> {
     tokio::task::spawn_blocking(|| {
         let entry =
             keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|_| "KEYRING_ERROR")?;
-        let raw = match entry.get_password() {
+        let raw = match entry.get_secret() {
             Ok(raw) => raw,
             Err(keyring::Error::NoEntry) => return Ok(None),
             Err(_) => return Err("KEYRING_ERROR"),
         };
-        let credentials: Credentials =
-            serde_json::from_str(&raw).map_err(|_| "CREDENTIALS_CORRUPT")?;
-        if !credentials.valid() {
-            return Err("CREDENTIALS_CORRUPT");
+        if let Some((generation, count)) = chunk_manifest(&raw) {
+            let mut data = Vec::new();
+            for index in 0..count {
+                let bytes = chunk_entry(generation, index)?
+                    .get_secret()
+                    .map_err(|_| "KEYRING_ERROR")?;
+                if bytes.is_empty() || bytes.len() > KEYRING_CHUNK_BYTES {
+                    return Err("CREDENTIALS_CORRUPT");
+                }
+                data.extend_from_slice(&bytes);
+            }
+            return decode_credentials(&data).map(Some);
         }
-        Ok(Some(credentials))
+        if let Ok(credentials) = decode_credentials(&raw) {
+            return Ok(Some(credentials));
+        }
+        // v1 on Windows was written by set_password (UTF-16); preserve it.
+        let legacy = entry.get_password().map_err(|_| "CREDENTIALS_CORRUPT")?;
+        decode_credentials(legacy.as_bytes()).map(Some)
     })
     .await
     .map_err(|_| "KEYRING_ERROR".to_owned())?
     .map_err(str::to_owned)
 }
-
 async fn write_credentials(credentials: &Credentials) -> Result<(), String> {
     if !credentials.valid() {
         return Err("CREDENTIALS_CORRUPT".into());
     }
-    let serialized = serde_json::to_string(credentials).map_err(|_| "CREDENTIALS_CORRUPT")?;
+    let serialized = serde_json::to_vec(credentials).map_err(|_| "CREDENTIALS_CORRUPT")?;
     tokio::task::spawn_blocking(move || {
         let entry =
             keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|_| "KEYRING_ERROR")?;
-        entry.set_password(&serialized).map_err(|_| "KEYRING_ERROR")
+        let old = match entry.get_secret() {
+            Ok(bytes) => bytes,
+            Err(keyring::Error::NoEntry) => Vec::new(),
+            Err(_) => return Err("KEYRING_ERROR"),
+        };
+        if serialized.len() <= KEYRING_CHUNK_BYTES {
+            entry.set_secret(&serialized).map_err(|_| "KEYRING_ERROR")?;
+        } else {
+            let count = serialized.len().div_ceil(KEYRING_CHUNK_BYTES);
+            if count > KEYRING_MAX_CHUNKS {
+                return Err("CREDENTIALS_CORRUPT");
+            }
+            let mut entropy = [0u8; 16];
+            rand::rngs::OsRng.fill_bytes(&mut entropy);
+            let generation = hex::encode(entropy);
+            let result = (|| {
+                for (index, bytes) in serialized.chunks(KEYRING_CHUNK_BYTES).enumerate() {
+                    chunk_entry(&generation, index)?
+                        .set_secret(bytes)
+                        .map_err(|_| "KEYRING_ERROR")?;
+                }
+                let manifest = format!("{KEYRING_CHUNK_PREFIX}{generation}:{count}");
+                entry
+                    .set_secret(manifest.as_bytes())
+                    .map_err(|_| "KEYRING_ERROR")
+            })();
+            if result.is_err() {
+                cleanup_chunks(&generation, count);
+            }
+            result?;
+        }
+        if let Some((generation, count)) = chunk_manifest(&old) {
+            cleanup_chunks(generation, count);
+        }
+        Ok(())
     })
     .await
     .map_err(|_| "KEYRING_ERROR".to_owned())?
@@ -769,6 +904,9 @@ mod tests {
     fn session_fixture() -> Credentials {
         Credentials {
             version: 1,
+            provider: AuthProvider::ElyByYggdrasil,
+            refresh_token: None,
+            expires_at: None,
             client_token: "a".repeat(64),
             access_token: Some("original-token".into()),
             profile: Some(profile()),
@@ -991,9 +1129,37 @@ mod tests {
     }
 
     #[test]
+    fn legacy_credentials_default_to_password_provider() {
+        let legacy = json!({"version":1,"clientToken":"a".repeat(64),"accessToken":"legacy-token","profile":{"id":profile().id,"name":profile().name}});
+        let restored = decode_credentials(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(restored.provider == AuthProvider::ElyByYggdrasil);
+        assert!(restored.refresh_token.is_none());
+        assert!(restored.valid());
+    }
+    #[test]
+    fn chunk_manifest_rejects_unbounded_or_invalid_keys() {
+        let generation = "a".repeat(32);
+        let manifest = format!("{KEYRING_CHUNK_PREFIX}{generation}:2");
+        assert_eq!(
+            chunk_manifest(manifest.as_bytes()),
+            Some((generation.as_str(), 2))
+        );
+        for invalid in [
+            format!("{KEYRING_CHUNK_PREFIX}{generation}:100"),
+            format!("{KEYRING_CHUNK_PREFIX}../bad:2"),
+            format!("{KEYRING_CHUNK_PREFIX}{generation}:0"),
+        ] {
+            assert!(chunk_manifest(invalid.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
     fn credentials_serialize_only_to_secret_store_payload() {
         let credentials = Credentials {
             version: 1,
+            provider: AuthProvider::ElyByYggdrasil,
+            refresh_token: None,
+            expires_at: None,
             client_token: "a".repeat(64),
             access_token: Some("private_access_token".into()),
             profile: Some(profile()),
@@ -1075,6 +1241,9 @@ mod tests {
     fn expired_token_can_rotate_without_changing_account_uuid() {
         let original = Credentials {
             version: 1,
+            provider: AuthProvider::ElyByYggdrasil,
+            refresh_token: None,
+            expires_at: None,
             client_token: "a".repeat(64),
             access_token: Some("expired-token".into()),
             profile: Some(profile()),

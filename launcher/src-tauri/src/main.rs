@@ -540,6 +540,8 @@ fn is_account_launch_error(message: &str) -> bool {
             | "INVALID_AUTH_RESPONSE"
             | "NO_GAME_PROFILE"
             | "PROFILE_MISMATCH"
+            | "OAUTH_SESSION_REJECTED"
+            | "OAUTH_REJECTED"
             | "KEYRING_ERROR"
             | "CREDENTIALS_CORRUPT"
             | "ONBOARDING_IO_ERROR"
@@ -949,6 +951,18 @@ fn get_launcher_state(app: AppHandle, c: State<'_, Shared>) -> LauncherState {
 #[tauri::command]
 async fn get_account_state(c: State<'_, Shared>) -> Res<auth::AccountView> {
     c.auth.account_state().await
+}
+#[tauri::command]
+async fn oauth_start(app: AppHandle, c: State<'_, Shared>) -> Res<auth::AccountView> {
+    c.auth.oauth_start(&app).await
+}
+#[tauri::command]
+fn oauth_cancel(c: State<'_, Shared>) -> Res<()> {
+    c.auth.oauth_cancel()
+}
+#[tauri::command]
+fn oauth_reopen(app: AppHandle, c: State<'_, Shared>) -> Res<()> {
+    c.auth.oauth_reopen(&app)
 }
 #[tauri::command]
 async fn login_ely(
@@ -2309,6 +2323,9 @@ fn main() {
             initialize_launcher,
             get_launcher_state,
             get_account_state,
+            oauth_start,
+            oauth_cancel,
+            oauth_reopen,
             login_ely,
             complete_onboarding,
             update_country,
