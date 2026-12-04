@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "mock-mod-integrity-test",
-  "revisionNumber": 23,
+  "revisionNumber": 24,
   "channel": "stable",
   "minLauncherVersion": "0.1.0",
   "minecraft": {
@@ -71,8 +71,8 @@
       "id": "luminants",
       "version": "0.1.0",
       "url": "bundled:luminants",
-      "sha512": "4ec3deb3b14cc56a829e142c3193d0cbd663334069c8f0f92dfff0daf106e7187a3287218b2805989670239ed4301673753a41d77bef344912129d118d1a48be",
-      "size": 11767227
+      "sha512": "fb8bc1d4a46ca1a6062eb527be1637604140e4f06ab6a0a35ebc9301596172fd58f7d9ee3194b8b63a64b8bb4d9f3eb32a52a8c55ab365a3ab8d59c434006a40",
+      "size": 11768891
     }
   ],
   "resourcePacks": {
