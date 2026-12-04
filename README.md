@@ -19,7 +19,7 @@
 ## Архитектура
 
 ```text
-Launcher (Ely.by Yggdrasil) → Minecraft + будущий Fabric Mod
+Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + будущий Fabric Mod
                                       │
                                 HTTPS / WebSocket
                                       │
@@ -36,7 +36,7 @@ Launcher (Ely.by Yggdrasil) → Minecraft + будущий Fabric Mod
 
 ### Лаунчер
 
-Лаунчер устанавливает управляемую игровую сборку, проверяет целостность файлов и использует **Ely.by Yggdrasil + authlib-injector**. Учётные данные хранятся в секретном хранилище ОС; пароль не сохраняется. Лаунчер не требует Luminants Backend для установки и входа в Ely.by.
+Лаунчер устанавливает управляемую игровую сборку, проверяет целостность файлов и использует **Ely.by OAuth 2.0 / Yggdrasil + authlib-injector**. Учётные данные хранятся в секретном хранилище ОС; пароль не сохраняется. Лаунчер не требует Luminants Backend для установки и входа в Ely.by.
 
 Инструкция, локальный запуск и проверка: [`launcher/README.md`](launcher/README.md). **Реальные сквозные тесты Ely.by + Minecraft на Windows/Linux пока не подтверждены.**
 
