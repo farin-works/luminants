@@ -9,8 +9,9 @@ export interface NativeOptionField {section:'display'|'graphics'|'controls'|'sou
 export interface RawRating {modeId:string;elo:number;matchesPlayed:number;wins:number;losses:number;tier:{name:string;level:number;cadet?:number;calibrating:boolean;luminant:boolean}}
 export function normalizeRating(r?:RawRating):Rating|undefined {return r?{modeId:r.modeId,elo:r.elo,tier:r.tier.calibrating||r.matchesPlayed<10?'CALIBRATION':r.tier.name,calibrated:!r.tier.calibrating&&r.matchesPlayed>=10,gamesPlayed:r.matchesPlayed,wins:r.wins,losses:r.losses,isLuminant:r.tier.luminant}:undefined;}
 export interface Performance {minecraftFps?:number;cefPaintFps?:number|null;browserFrameLimit?:number|null;browserTargetFrameLimit?:number|null;windowActive?:boolean;stateVersion?:number}
-export interface RawState {phase:Phase;nativePhase?:string;authenticated?:boolean;leaderboardPage?:number;connection?:string;error?:string|{code?:string;message?:string}|null;account?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};selectedMode?:string;profile?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};ratings?:{items:RawRating[]};currentRating?:RawRating;modes?:{items:{id:string;name:string}[]};leaderboard?:{items:{position?:number;rank:number;nickname:string;elo:number;countryCode?:string;wins?:number;losses?:number;matchesPlayed?:number;winrate?:number;tier?:{name:string;calibrating:boolean}}[];limit?:number;offset?:number;total?:number};history?:{items:{matchId:string;mode:string;result:string;eloDelta?:number;eloBefore?:number|null;eloAfter?:number|null;finishReason?:string|null;finishedAt?:string;startedAt?:string;opponent?:{nickname:string}}[]};selectedTab?:Tab;version?:number;ratingsStatus?:string;profileStatus?:string;historyStatus?:string;leaderboardStatus?:string;skinUrl?:string;skinModel?:string;season?:{name:string};settings?:{reducedMotion?:boolean;musicVolume?:number;uiVolume?:number;musicEnabled?:boolean;effectsQuality?:string;lobbyFrameRate?:number;videoEnabled?:boolean;skinAnimationEnabled?:boolean};nativeOptions?:{fields:Record<string,NativeOptionField>};performance?:Performance;windowActive?:boolean;backendAvailable?:boolean}
-export type Action={type:'retry'|'openLauncher'|'exit'|'refresh'}|{type:'setMode';mode:ModeId}|{type:'setLeaderboardPage';page:number}|{type:'setCountry';countryCode:string}|{type:'applyOptions';native:Record<string,SettingValue>;lobby:Record<string,SettingValue>};
+export interface RawState {phase:Phase;nativePhase?:string;authenticated?:boolean;leaderboardPage?:number;connection?:string;error?:string|{code?:string;message?:string}|null;account?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};selectedMode?:string;profile?:{nickname:string;countryCode?:string;playerId?:string;createdAt?:string};ratings?:{items:RawRating[]};currentRating?:RawRating;modes?:{items:{id:string;name:string}[]};leaderboard?:{items:{position?:number;rank:number;nickname:string;elo:number;countryCode?:string;wins?:number;losses?:number;matchesPlayed?:number;winrate?:number;tier?:{name:string;calibrating:boolean}}[];limit?:number;offset?:number;total?:number};history?:{items:{matchId:string;mode:string;result:string;eloDelta?:number;eloBefore?:number|null;eloAfter?:number|null;finishReason?:string|null;finishedAt?:string;startedAt?:string;opponent?:{nickname:string}}[]};selectedTab?:Tab;version?:number;settingsRevision?:number;ratingsStatus?:string;profileStatus?:string;historyStatus?:string;leaderboardStatus?:string;skinUrl?:string;skinModel?:string;season?:{name:string};settings?:{reducedMotion?:boolean;musicVolume?:number;uiVolume?:number;musicEnabled?:boolean;effectsQuality?:string;lobbyFrameRate?:number;videoEnabled?:boolean;skinAnimationEnabled?:boolean};nativeOptions?:{fields:Record<string,NativeOptionField>};performance?:Performance;windowActive?:boolean;backendAvailable?:boolean}
+export interface RawState {fullscreenConfirmation?:{id:number;previous:boolean;target:boolean;timeoutMs:number}|null}
+export type Action={type:'retry'|'openLauncher'|'exit'|'refresh'}|{type:'setMode';mode:ModeId}|{type:'setLeaderboardPage';page:number}|{type:'setCountry';countryCode:string}|{type:'applyOptions';native:Record<string,SettingValue>;lobby:Record<string,SettingValue>;expectedRevision?:number}|{type:'confirmFullscreen'|'revertFullscreen';id:number};
 export const initialState:RawState={phase:'connecting',nativePhase:'INITIALIZING',selectedMode:MODES[0].id};
 export const previewState:RawState={phase:'ready',connection:'preview',selectedMode:MODES[0].id,settings:{reducedMotion:false},backendAvailable:false};
 export const isPreview=import.meta.env.DEV;
@@ -19,7 +20,7 @@ export class NativeBridgeError extends Error {
  constructor(public readonly code:string,message:string){super(message);this.name='NativeBridgeError';}
 }
 type Command=
- |'state.get'|'performance.get'|'settings.get'|'settings.apply'|'settings.saveTab'
+ |'state.get'|'performance.get'|'settings.get'|'settings.apply'|'settings.saveTab'|'settings.confirmFullscreen'|'settings.revertFullscreen'
  |'lobby.setMode'|'lobby.setLeaderboardPage'|'profile.setCountry'|'profile.refresh'
  |'backend.retry'|'game.exit'|'launcher.open';
 interface QueryRequest {request:string;persistent?:boolean;onSuccess:(result:string)=>void;onFailure:(code:number,message:string)=>void}
@@ -100,7 +101,9 @@ export const native={
  },
  settings:{
   get:()=>stateResult(invoke<RawState>('settings.get')),
-  apply:(native:Record<string,SettingValue>,lobby:Record<string,SettingValue>)=>stateResult(invoke<RawState>('settings.apply',{native,lobby})),
+  apply:(native:Record<string,SettingValue>,lobby:Record<string,SettingValue>,expectedRevision?:number)=>stateResult(invoke<RawState>('settings.apply',{native,lobby,...(expectedRevision===undefined?{}:{expectedRevision})})),
+  confirmFullscreen:(id:number)=>stateResult(invoke<RawState>('settings.confirmFullscreen',{id})),
+  revertFullscreen:(id:number)=>stateResult(invoke<RawState>('settings.revertFullscreen',{id})),
   saveTab:(tab:Tab)=>stateResult(invoke<RawState>('settings.saveTab',{tab:tab.toUpperCase()}))
  },
  profile:{
@@ -121,7 +124,9 @@ export function sendNative(action:Action):Promise<RawState>{
   case 'setMode':return native.lobby.setMode(action.mode);
   case 'setLeaderboardPage':return native.lobby.setLeaderboardPage(action.page);
   case 'setCountry':return native.profile.setCountry(action.countryCode);
-  case 'applyOptions':return native.settings.apply(action.native,action.lobby);
+  case 'applyOptions':return native.settings.apply(action.native,action.lobby,action.expectedRevision);
+  case 'confirmFullscreen':return native.settings.confirmFullscreen(action.id);
+  case 'revertFullscreen':return native.settings.revertFullscreen(action.id);
  }
 }
 export function subscribeNative(
