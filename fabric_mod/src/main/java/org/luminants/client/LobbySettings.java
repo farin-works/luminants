@@ -170,5 +170,7 @@ final class LobbySettings {
 
     private static String validMode(String mode) { return MODES.contains(mode) ? mode : "vanilla_end_game"; }
     private static String validQuality(String quality) { return Set.of("LOW", "MEDIUM", "HIGH").contains(quality) ? quality : "MEDIUM"; }
-    private static boolean validFrameRate(int value) { return Set.of(30, 45, 60, 90, 120).contains(value); }
+    private static boolean validFrameRate(int value) {
+        return Set.of(30, 45, 60, 90, 120, 144, 165, 240).contains(value);
+    }
 }

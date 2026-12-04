@@ -317,7 +317,9 @@ final class SettingsPanel {
 
         private FlowLayout choices(boolean nativeOption, String key, String kind, JsonObject metadata) {
             List<String> values = new ArrayList<>();
-            if ("fps".equals(kind)) values.addAll(List.of("30", "45", "60", "90", "120"));
+            if ("fps".equals(kind)) {
+                values.addAll(List.of("30", "45", "60", "90", "120", "144", "165", "240"));
+            }
             else if (!nativeOption) values.addAll(List.of("LOW", "MEDIUM", "HIGH"));
             else if (metadata != null && metadata.has("choices")) {
                 JsonArray options = metadata.getAsJsonArray("choices");

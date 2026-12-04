@@ -81,4 +81,20 @@ class LobbySettingsTest {
         assertFalse(reloaded.applyBatch(unsupported));
         assertEquals(45, reloaded.lobbyFrameRate());
     }
+
+    @Test void nativeLobbyFrameLimitAcceptsHighRefreshDisplaysAndPersists() {
+        Path file = folder.resolve("config/luminants-ui.json");
+        LobbySettings settings = new LobbySettings(file);
+        for (int fps : new int[]{144, 165, 240}) {
+            JsonObject change = new JsonObject();
+            change.addProperty("lobbyFrameRate", fps);
+            assertTrue(settings.applyBatch(change));
+            assertEquals(fps, settings.lobbyFrameRate());
+            assertEquals(fps, new LobbySettings(file).lobbyFrameRate());
+        }
+        JsonObject unsupported = new JsonObject();
+        unsupported.addProperty("lobbyFrameRate", 241);
+        assertFalse(settings.applyBatch(unsupported));
+        assertEquals(240, settings.lobbyFrameRate());
+    }
 }
