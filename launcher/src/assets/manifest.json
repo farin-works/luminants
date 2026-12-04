@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": "luminants-26.2-025",
-  "revisionNumber": 25,
+  "revision": "luminants-26.2-030",
+  "revisionNumber": 30,
   "channel": "stable",
   "minLauncherVersion": "0.1.0",
   "minecraft": {
@@ -61,18 +61,11 @@
       "size": 100500
     },
     {
-      "id": "mcef-modern",
-      "version": "0.3.3+mc26.2.jcef146.0.10",
-      "url": "https://cdn.modrinth.com/data/YJFfu5pH/versions/FOXbUPNd/mcef-modern-0.3.3%2Bmc26.2.jcef146.0.10.jar",
-      "sha512": "1249687814d906fef8a84d42e3bec0bab7c0e1db8f7cdad3fc03af19668107777e1683e373d29e5ffc4479558d11513d2ae4f40f8f59fd74ee261ff4e69574d7",
-      "size": 248099
-    },
-    {
       "id": "luminants",
       "version": "0.1.0",
       "url": "bundled:luminants",
-      "sha512": "bffffec4db68c04b402abd13d2737397a90335c93d73da431aee2c1e1ecfdf709697e2bf57a9c18ab6fd6877ae5ba56d2185588f8e1a47a10798d256b60a35fb",
-      "size": 11835151
+      "sha512": "9667dd7c50b8b827e7724f57e838e3c814f0693204d471a7f18c1a918cf347339c5dae08174eefab03385c11cc565f9fe76ce7e245219d20304eafe1e3035f97",
+      "size": 69021735
     }
   ],
   "resourcePacks": {

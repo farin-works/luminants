@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(manifest.minecraft.version, "26.2");
         assert_eq!(manifest.minecraft.loader_version, "0.20.1");
         assert_eq!(manifest.minecraft.java_major, 25);
-        assert_eq!(manifest.mods.len(), 9);
+        assert_eq!(manifest.mods.len(), 8);
         assert_eq!(manifest.security.asset_hosts, ["cdn.modrinth.com"]);
         let bundled = manifest.mods.iter().find(|m| m.id == "luminants").unwrap();
         let bytes = include_bytes!("../resources/luminants-fabric.jar");
