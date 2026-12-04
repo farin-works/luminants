@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AccountSettings, AuthWizard, countryFlag, tryOpenExternalUrl, validCountry } from '../src/AuthWizard';
@@ -15,6 +16,14 @@ const account = (status: 'UNAUTHENTICATED' | 'NEEDS_ONBOARDING' | 'AUTHENTICATED
 } as const);
 
 describe('Ely.by public account boundary and launch gate', () => {
+  it('registers every OAuth IPC command called by the frontend in the native handler', () => {
+    const native = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+    const handler = native.match(/tauri::generate_handler!\[([\s\S]*?)\]/)?.[1] ?? '';
+    for (const command of ['oauth_start', 'oauth_cancel', 'oauth_reopen']) {
+      expect(handler.split(',').map(name => name.trim())).toContain(command);
+    }
+  });
+
   it('removes secrets and unknown fields from native account responses', () => {
     const response = normalizeAccount({
       ...account('AUTHENTICATED'),
@@ -76,6 +85,10 @@ describe('Ely.by public account boundary and launch gate', () => {
         onClose: () => {}, onAuthenticated: () => {},
       }));
     const login = renderWizard('UNAUTHENTICATED');
+    expect(login).toContain('Войти через Ely.by');
+    expect(login).toContain('Войти по почте и паролю');
+    expect(login).not.toContain('type="password"');
+    expect(login).not.toContain('auth-brand');
     expect(login).toContain('Зарегистрироваться на Ely.by');
     expect(login).toContain('href="https://ely.by/"');
     expect(login).toContain('target="_blank" rel="noopener noreferrer"');

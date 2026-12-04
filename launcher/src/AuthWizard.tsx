@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
-import { ArrowLeft, Check, ExternalLink, Globe2, LogOut, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, ExternalLink, Globe2, LogOut, UserRound, LoaderCircle } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { PanelDialog } from './SettingsPanel';
 import { isReadyState, runningInTauri, type useLauncher } from './launcher';
@@ -76,6 +76,7 @@ function ExternalElyLink({ url, children, cyber = false }: { url: string; childr
 export function AuthWizard({ launcher, onClose, onAuthenticated }: {
   launcher: Launcher; onClose: () => void; onAuthenticated: (firstOnboarding: boolean) => void;
 }) {
+  const [passwordMode, setPasswordMode] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
@@ -86,6 +87,17 @@ export function AuthWizard({ launcher, onClose, onAuthenticated }: {
   const [error, setError] = useState<string | null>(null);
   const busy = launcher.accountPending !== null;
   const onboarding = launcher.account?.status === 'NEEDS_ONBOARDING';
+
+  const oauthBusy = launcher.accountPending === 'oauth_start';
+  const oauth = async () => {
+    setError(null);
+    const result = await launcher.loginOAuth();
+    if (!result.ok) { setError(result.error); return; }
+    if (result.account.status === 'AUTHENTICATED') { onAuthenticated(false); onClose(); }
+  };
+  const oauthControl = async (action: () => Promise<void>) => {
+    try { await action(); } catch { setError(t.auth.oauthControlError); }
+  };
 
   const login = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -153,7 +165,15 @@ export function AuthWizard({ launcher, onClose, onAuthenticated }: {
         <button className="auth-link auth-switch-account" type="button" disabled={busy} onClick={() => void launcher.logoutEly()}>
           <ArrowLeft size={14} /> Сменить аккаунт
         </button>
-      </form> : <form className="auth-form" onSubmit={event => void login(event)}>
+      </form> : oauthBusy ? <div className="auth-form auth-oauth-wait" role="status" aria-live="polite">
+        <LoaderCircle className="auth-oauth-spinner" size={32} aria-hidden="true" />
+        <strong>{launcher.oauthStage === 'OAUTH_EXCHANGING_CODE' ? t.auth.oauthExchange : launcher.oauthStage === 'VERIFYING_SESSION' ? t.auth.oauthVerify : launcher.oauthStage === 'OAUTH_INITIALIZING' ? t.auth.oauthInit : t.auth.oauthWait}</strong>
+        <button className="auth-submit auth-secondary" type="button" disabled={launcher.oauthStage !== 'OAUTH_WAITING_BROWSER'} onClick={() => void oauthControl(launcher.reopenOAuth)}>{t.auth.oauthReopen}</button>
+        <button className="auth-link" type="button" onClick={() => void oauthControl(launcher.cancelOAuth)}>{t.auth.oauthCancel}</button>
+      </div> : !passwordMode ? <div className="auth-form auth-methods">
+        <button className="auth-submit" type="button" disabled={busy} onClick={() => void oauth()}>{t.auth.oauthSignIn}</button>
+        <button className="auth-submit auth-secondary" type="button" disabled={busy} onClick={() => { setError(null); setPasswordMode(true); }}>{t.auth.passwordSignIn}</button>
+      </div> : <form className="auth-form" onSubmit={event => void login(event)}>
         <label className="auth-field"><span>{t.auth.username}</span>
           <input type="text" value={username} onChange={event => setUsername(event.target.value)} autoComplete="username"
             disabled={busy || needsTotp} spellCheck={false} autoCapitalize="off" maxLength={254} autoFocus />
@@ -170,6 +190,7 @@ export function AuthWizard({ launcher, onClose, onAuthenticated }: {
         <button className="auth-submit" type="submit" disabled={busy || !username.trim() || !password || (needsTotp && !/^\d{6}$/.test(totp))}>
           <UserRound size={17} /> {needsTotp ? t.auth.continue : t.auth.signIn}
         </button>
+        <button className="auth-link auth-switch-account" type="button" disabled={busy} onClick={() => { setPasswordMode(false); setPassword(''); setTotp(''); setNeedsTotp(false); setError(null); }}><ArrowLeft size={14} /> {t.auth.backToMethods}</button>
         {needsTotp && <button className="auth-link auth-switch-account" type="button" disabled={busy} onClick={() => { setNeedsTotp(false); setTotp(''); setError(null); }}>
           <ArrowLeft size={14} /> Изменить данные для входа
         </button>}
