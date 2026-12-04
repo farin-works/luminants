@@ -8,7 +8,7 @@ group = project.maven_group
 base.archivesName = project.archives_base_name
 
 repositories {
-    maven { url 'https://maven.dimaskama.net/releases' }
+    maven { url 'https://maven.wispforest.io' }
     mavenCentral()
 }
 
@@ -16,11 +16,32 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-    implementation "net.dimaskama:mcef-modern:${project.mcef_modern_version}"
-    // MCEF embeds JCEF as a nested runtime JAR; javac needs its pinned public API
-    // on the compile classpath without shipping a second copy at runtime.
-    compileOnly "me.friwi:jcef-api:jcef-d3de827+cef-146.0.10+g8219561+chromium-146.0.7680.179"
-    testImplementation "me.friwi:jcef-api:jcef-d3de827+cef-146.0.10+g8219561+chromium-146.0.7680.179"
+    // owo's published JAR already embeds its own KDL/endec dependencies.
+    implementation("io.wispforest:owo-lib:${project.owo_version}") { transitive = false }
+    include "io.wispforest:owo-lib:${project.owo_version}"
+
+    // Explicit native FFmpeg distribution. Do not depend on JavaCV's generic
+    // all-platform transitive presets, which also pull unused codecs and OSes.
+    // Loom's include embeds these non-mod libraries as Fabric nested JARs.
+    implementation('org.bytedeco:javacv:1.5.11') { transitive = false }
+    include 'org.bytedeco:javacv:1.5.11'
+    implementation('org.bytedeco:javacpp:1.5.11') { transitive = false }
+    include 'org.bytedeco:javacpp:1.5.11'
+    implementation('org.bytedeco:ffmpeg:7.1-1.5.11') { transitive = false }
+    include 'org.bytedeco:ffmpeg:7.1-1.5.11'
+    for (platform in ['linux-x86_64', 'windows-x86_64']) {
+        include "org.bytedeco:javacpp:1.5.11:${platform}"
+        include "org.bytedeco:ffmpeg:7.1-1.5.11:${platform}"
+    }
+    // Minecraft 26.2's remapped test classes expose owo's injected Endec
+    // interfaces; Fabric normally discovers this from owo's nested JARs.
+    testRuntimeOnly 'io.wispforest:endec:0.1.12'
+    // Headless decoder tests execute outside Fabric Loader's jar-in-jar path.
+    // The production JAR still carries both target platforms independently.
+    def nativeTestPlatform = System.getProperty('os.name').toLowerCase().contains('windows')
+            ? 'windows-x86_64' : 'linux-x86_64'
+    testRuntimeOnly "org.bytedeco:javacpp:1.5.11:${nativeTestPlatform}"
+    testRuntimeOnly "org.bytedeco:ffmpeg:7.1-1.5.11:${nativeTestPlatform}"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -45,30 +66,17 @@ processResources {
     filesMatching('fabric.mod.json') {
         expand 'version': project.version
     }
-    from('ui/dist') {
-        into 'assets/luminants/web'
-    }
-    from('../assets/Luminants_logo.svg') {
-        into 'assets/luminants/web/media'
-    }
+    // Native pre-rasterized brand PNG is under src/main/resources; SVG is a
+    // design source of truth, not a runtime asset or per-frame rasterizer.
     from(['../assets/lobby_bg.webm', '../assets/lobby_bg_poster.jpg']) {
-        into 'assets/luminants/web/media'
+        into 'assets/luminants/video'
     }
     from('../assets/lobby_bg_matchmaking.ogg') {
         into 'assets/luminants/sounds'
     }
 }
 
-tasks.register('lobbyUiBuild', Exec) {
-    onlyIf { file('ui/package.json').isFile() }
-    workingDir file('ui')
-    commandLine 'pnpm', 'build'
-}
-
-tasks.named('processResources') {
-    dependsOn 'lobbyUiBuild'
-}
-
 tasks.named('jar') {
     from('LICENSE') { into '' }
+    from('THIRD_PARTY_NOTICES.md') { into '' }
 }

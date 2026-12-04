@@ -9,17 +9,18 @@
 | Каталог | Назначение |
 | --- | --- |
 | [`launcher/`](launcher/) | Десктопный лаунчер (Tauri 2, Rust, React, TypeScript) для Windows и Linux; установка Minecraft, проверка файлов, вход через Ely.by, запуск игры. |
+| [`fabric_mod/`](fabric_mod/) | Нативное игровое лобби на Fabric/owo-ui (Java 25); рендеринг через Minecraft GUI, видеодекодер WebM и модель игрока. |
 | [`backend/`](backend/) | Go MVP: HTTP API, Ely.by-проверка сессии, PostgreSQL, Redis, WebSocket, матчмейкинг, рейтинги, история, контракты игровых серверов. |
 | [`luminants-design-kit/`](luminants-design-kit/) | Общие брендовые правила, цветовые и motion-токены для **всех** интерфейсов проекта; отдельная спецификация лаунчера. |
 | [`temps/`](temps/) | Исходные React/SVG-анимации `LuminantsLoader`, `LoadingOverlay`, `LuminantsEndScreen`, тесты и референсы. |
 | [`assets/`](assets/) | Логотип, арт, проектные документы и [рейтинговая система](assets/Luminants_Rating_System.md). |
 
-**Пока отсутствуют:** production Fabric Mod, Purpur Plugin и сквозная проверка реального PvP-матча. Их будущие контракты описаны в backend, но наличие API не означает готовую игровую интеграцию.
+**Пока отсутствуют:** подтверждённое игровое тестирование нативного Fabric UI, production Purpur Plugin и сквозная проверка реального PvP-матча. Наличие тестов и сборки Fabric-мода не означает, что интеграция с игрой уже проверена вручную.
 
 ## Архитектура
 
 ```text
-Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + будущий Fabric Mod
+Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + native Fabric Mod
                                       │
                                 HTTPS / WebSocket
                                       │
@@ -32,7 +33,7 @@ Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + будущий Fabric Mod
                        Будущий Purpur Plugin
 ```
 
-Лобби **не требует AFK Minecraft-сервера**: будущий мод сможет поддерживать WebSocket-сессию в главном меню. Игровые серверы нужны для матчей. Backend рассчитывает Elo и сохраняет результаты; мод и UI не являются источником окончательных исходов.
+Лобби **не требует AFK Minecraft-сервера**: клиентский Fabric-мод поддерживает WebSocket-сессию из главного меню. Игровые серверы нужны для матчей. Backend рассчитывает Elo и сохраняет результаты; мод и UI не являются источником окончательных исходов.
 
 ### Лаунчер
 

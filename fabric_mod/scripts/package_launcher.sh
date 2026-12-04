@@ -10,9 +10,8 @@ if [ -z "$(printenv JAVA_HOME 2>/dev/null || true)" ]; then
     exit 2
 fi
 
-pnpm --dir ui install --frozen-lockfile
-# Copy-based Gradle resource outputs can retain media removed from source sets.
-# A clean rebuild guarantees legacy MP4 files never get bundled again.
+# Fabric UI is native owo-ui; packaging must not require Node.js or pnpm.
+# A clean build also guarantees old browser assets cannot survive from output.
 ./gradlew clean build
 
 version="$(sed -n 's/^mod_version=//p' gradle.properties)"
@@ -42,17 +41,17 @@ if len(first_party) != 1 or first_party[0]["url"] != "bundled:luminants":
 data = jar.read_bytes()
 with zipfile.ZipFile(jar) as packaged:
     names = set(packaged.namelist())
-    media = 'assets/luminants/web/media/'
+    media = 'assets/luminants/video/'
     if media + 'lobby_bg.webm' not in names:
-        raise SystemExit('Fabric JAR is missing the optimized WebM video')
+        raise SystemExit('Fabric JAR is missing the original WebM video')
+    if media + 'lobby_bg_poster.jpg' not in names:
+        raise SystemExit('Fabric JAR is missing the video fallback poster')
     if 'assets/luminants/sounds/lobby_bg_matchmaking.ogg' not in names:
         raise SystemExit('Fabric JAR is missing the native looping matchmaking track')
-    if media + 'lobby_bg_matchmaking.mp3' in names:
-        raise SystemExit('Fabric JAR still contains the browser matchmaking track')
-    if media + 'lobby_bg.m4a' in names:
-        raise SystemExit('Fabric JAR still contains the retired lobby track')
-    if media + 'lobby_bg.mp4' in names:
-        raise SystemExit('Fabric JAR still contains the removed MP4 video')
+    if any(name.startswith('assets/luminants/web/') for name in names):
+        raise SystemExit('Fabric JAR still contains the browser frontend')
+    if any('mcef' in name.lower() or 'jcef' in name.lower() or name.startswith('org/cef/') for name in names):
+        raise SystemExit('Fabric JAR still contains a browser dependency')
 new_digest = hashlib.sha512(data).hexdigest()
 if first_party[0]["sha512"] != new_digest:
     manifest["revisionNumber"] += 1

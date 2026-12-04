@@ -1,83 +1,45 @@
-# Luminants Lobby — Minecraft 26.2
+# Luminants Native Fabric Lobby — Minecraft 26.2
 
-Клиентский мод Fabric заменяет главное меню Minecraft на лобби Luminants. Реализованы нативная Java-авторизация, защищённый loopback-bridge, React UI через MCEF Modern, реальные данные Go backend и переподключение WebSocket.
+Luminants replaces the Minecraft title screen with a native client-side UI using **owo-lib 0.13.1+26.2**, the Minecraft 26.2 GUI extractor and Java 25. This module does not contain a browser, WebSocket-to-JavaScript bridge, React or JCEF. It is separate from the React/Tauri desktop Launcher.
 
-## Сборка
+## Requirements and build
 
-Требуются Minecraft 26.2, JDK 25, Fabric Loader 0.20.1, Fabric API 0.161.0+26.2 и MCEF Modern 0.3.3+mc26.2.jcef146.0.10.
+- Minecraft Java 26.2, Fabric Loader 0.20.1, Fabric API 0.161.0+26.2.
+- **Java 25 JDK** for Gradle compilation. The Launcher-managed Java 25 runtime is a JRE and may not include `javac`.
+- owo-lib 0.13.1+26.2 resolved from Wisp Forest Maven and embedded as a Fabric nested mod JAR.
+- JavaCV 1.5.11, JavaCPP 1.5.11 and FFmpeg 7.1-1.5.11, with explicit native libraries for Linux x86_64 and Windows x64; the exact JARs and natives are embedded in the Fabric artifact.
 
-**Запуск и live-тест:** используйте Luminants Launcher и установленный через него Minecraft. Под Linux текущая стандартная игровая директория Launcher находится в `~/.local/share/cc.luminants.launcher/game/`. Launcher самостоятельно выбирает `game/runtime/java25/bin/java` (Temurin 25) и передаёт Ely.by-сессию. Эта Java входит в комплект JRE и не содержит `javac`; для **сборки** Fabric/Gradle потребуется установленный отдельно JDK 25. Не запускайте игровой профиль через PrismLauncher с подставленной учётной записью — это не проверяет передачу сессии из Luminants Launcher.
+Build from `fabric_mod/`:
 
-Из папки fabric_mod:
+```bash
+JAVA_HOME=/path/to/jdk25 ./gradlew test
+JAVA_HOME=/path/to/jdk25 ./gradlew clean build
+JAVA_HOME=/path/to/jdk25 ./scripts/package_launcher.sh
+```
 
-    pnpm --dir ui install --frozen-lockfile
-    JAVA_HOME=/path/to/jdk25 ./gradlew build
+The Gradle build requires **neither Node.js nor pnpm**. `package_launcher.sh` rebuilds the mod, checks the JAR payload, embeds it at `launcher/src-tauri/resources/luminants-fabric.jar`, and refreshes SHA-512, size and revision in `launcher/src/assets/manifest.json`. The Launcher binary must subsequently be rebuilt for a release. Do not edit or replace files in a player's managed Minecraft installation manually.
 
-Gradle упаковывает React UI, оптимизированное фоновое видео VP9/WebM (1920×1080, 30 FPS), статичный постер и музыку в клиентский JAR в build/libs/. MP4 больше не включён: встроенный MCEF воспроизводит WebM, а при ошибке показывает постер из той же сцены. Скриншоты сторонних игровых интерфейсов из assets/lobby.jpg и assets/settings.jpg остаются только локальными визуальными референсами и не входят в итоговый клиент. В Launcher JAR встроен как проверенный SHA-512 ресурс, а MCEF Modern скачивается как отдельный pinned Fabric-мод. После изменения кода Fabric/React необходимо заново упаковать JAR и обновить его SHA-512 в Launcher manifest, затем пересобрать Launcher.
+## Runtime architecture
 
-Для атомарного обновления упаковки:
+`LuminantsClient` initializes `LobbyRuntime` and shows `LuminantsScreen` after Mojang's title screen. `LobbyRuntime` owns backend session verification, profile/ratings/history, mode selection and the temporary singleplayer test-world service. The Java UI uses these services directly on the Minecraft thread. No Ely.by token or backend credential enters a UI document or a local HTTP server.
 
-    JAVA_HOME=/path/to/jdk25 ./scripts/package_launcher.sh
-    cd ../launcher/src-tauri
-    cargo build --locked --bin luminants-launcher
+`ui/theme/LobbyTheme` adapts the shared `luminants-design-kit` tokens for owo-ui. The native font is Inter (bundled under its OFL license with Cyrillic coverage); the logo is a pre-rasterized transparent image from the canonical SVG. `LuminantsScreen` and `ui/page/LobbyPages` implement Play, Profile, Rating, History, Settings, game-mode selection, connection/reconnect feedback, and the FIND MATCH test-world action.
 
-В режиме разработки Launcher ожидает собственный Vite на `http://127.0.0.1:1420`: запустите из `launcher/` команду `pnpm dev` перед debug-бинарником, иначе Tauri может показать пустое окно. Для обычного пользователя предназначена release-сборка Launcher.
+`rendering/video/VideoBackground` decodes the original 1920×1080, 30 FPS VP9 WebM with JavaCV/FFmpeg on a bounded worker and uploads due frames to a Minecraft `DynamicTexture`. The video is silent and loops; music is a separate Minecraft sound event. A packaged poster is used if decoding fails. Decoded frames are selected using their presentation timestamps, independent of the GUI frame rate. `rendering/player/PlayerPreview` draws a Minecraft `AvatarRenderState` with 3D wide/slim geometry and both layers, without a loaded world. Public Ely.by skin PNGs load on a bounded background executor and are normalized before GPU upload.
 
-Для изолированного UI-превью:
+Settings stay within the same screen and display on a shared GPU blur layer over the noninteractive background composition, followed by ~12% black shading and sharp UI controls. `SettingsDraft` owns local edits and dirty fields, category reset, Apply and Cancel. `MinecraftOptionsService` remains authoritative for vanilla Options and saves only on Apply. `LobbySettings` persists only Luminants preferences in `config/luminants-ui.json`. Fullscreen changes require keep/revert confirmation with a 12-second deadline. All native UI resources close on screen removal.
 
-    cd ui
-    pnpm dev
+The menu FPS override is limited to the title/lobby menu's `FramerateLimitTracker` branch; entering the world resumes vanilla Minecraft FPS behavior. Video uses 30 FPS regardless of a higher UI frame limit. FIND MATCH intentionally creates a uniquely named **new local Superflat world**, Survival, Normal, with no backend match or Elo update. Existing saves are never overwritten.
 
-Vite dev-превью не выполняет реальную авторизацию и не создаёт демо-матчи.
+## Licenses
 
-## Backend и сессия
+- owo-lib — MIT (license included by upstream dependency).
+- Inter — SIL Open Font License 1.1 (bundled `assets/luminants/font/OFL.txt`).
+- JavaCV / JavaCPP wrappers — Apache License 2.0 (upstream license files and third-party notices apply).
+- FFmpeg libraries — LGPL components and other third-party license conditions; only default LGPL-enabled artifacts are selected, with no `-gpl` classifier. Verify license obligations and source-offer/distribution notices before publishing release binaries.
 
-Backend по умолчанию — http://127.0.0.1:8080 (только локальная разработка). Удалённому backend обязателен HTTPS: укажите JVM-свойство luminants.backend.url в среде запуска. Инструкция к локальному PostgreSQL/Redis/Go backend находится в ../backend/README.md.
+## Verification boundaries
 
-Java отправляет текущий Ely.by игровой access token непосредственно в Ely.by session/join и затем передаёт backend только идентификатор одноразового challenge. Backend вызывает hasJoined. Лишь после подтверждённых WebSocket auth и HTTP /v1/me интерфейс переводится в READY. Access token Ely.by и токен backend не выходят в JavaScript и не сохраняются в настройках. Повторные подключения используют backend session resume; отзыв сессии требует новой проверки Ely.by.
+Headless checks: `./gradlew test`, `./gradlew build`, JAR inspection, asset checks and `git diff --check`. These do not start Minecraft, Luminants Launcher, or live Ely.by authentication. In-game correctness (font resource loading, rendering order/blur, 3D skin, performance and actual FPS) requires a separate permitted live test and is not claimed by the headless build. Only the Minecraft runtime installed and managed by Luminants Launcher may be used for that later test. Never substitute PrismLauncher or another Minecraft profile.
 
-Локальный HTTP-сервер обслуживает только HTML, CSS, JS, шрифты, WebM, изображения и `/api/skin`. Для скина сохраняются уникальная для экрана HttpOnly SameSite=Strict cookie, строгая проверка Host/Origin и разрешение на выдачу только после подтверждения сессии. Приватные `/api/state`, `/api/perf` и управляющий `/api/action` удалены. Нативные операции проходят через JCEF `CefMessageRouter` с именованной функцией `luminantsQuery`; обработчик сверяет нативный ID браузера, главный фрейм, адрес документа, конечный список команд и аргументы. JavaScript не получает Ely.by/backend токены. MCEF Modern использует `--disable-web-security`, поэтому проверки доверенного документа выполняются на стороне Java. В MCEF Modern 0.3.3 `createBrowser` создаёт нативный браузер до возврата управления, поэтому `McefClientAccessor` получает его общий `CefClient` и регистрирует IPC до вызова `createBrowser`. При отсутствии handshake причина теперь фиксируется в игровом логе (`Native UI handshake failed: ...`) без токенов и секретов; после загрузки JS экран не перезагружается в цикле.
-
-Frontend получает только проверенный профиль, рейтинги, историю, лидерборды, настройки и состояния загрузки. Видеосервер и Purpur не используются. Для разработки игрового процесса FIND MATCH временно запускает **новый локальный одиночный Superflat-мир** через типизированную команду `lobby.startTestWorld`; backend matchmaking и `queue.join` не вызываются. Скин загружается по Ely.by skin system непосредственно с клиента, без стороннего skin storage.
-
-### Локальный тестовый мир
-
-Нативный `TestWorldService` создаёт сохранение с идентификатором `luminants-test-<UUID>`, проверяет отсутствие совпадений с существующими сохранениями и передаёт `WorldOpenFlows.createFreshLevel` стандартный пресет `WorldPresets.FLAT`, Survival, Normal и vanilla `WorldDataConfiguration.DEFAULT`. JS-команда не принимает имя, путь, seed или другие параметры. Предварительно проверяются состояние клиента, открытое лобби, отсутствие другого мира и незавершённого fullscreen-подтверждения. Повторные запросы во время запуска отклоняются.
-
-Сервис сначала возвращает ответ через JCEF IPC и лишь затем инициирует открытие мира на последующих клиентских тиках. После выхода из одиночного мира на TitleScreen мод возвращает игрока в лобби с существующим `LobbyRuntime`; MCEF/видео/WebGL закрываются при удалении прежнего `LuminantsScreen`, а лобби-музыка останавливается. Существующие миры не перезаписываются и не удаляются автоматически. Эта интеграция компилируется под Minecraft 26.2 и проверяется unit/mock-тестами; **фактическое создание мира и возврат в Minecraft требуют отдельного ручного live-тестирования**.
-
-## Проверки
-
-    JAVA_HOME=/path/to/jdk25 ./gradlew test
-    cd ui && pnpm test && pnpm build
-    cd ../backend && go test ./... && go vet ./...
-
-После запуска локального backend можно отдельно проверить WebSocket challenge и отклонение недействительной сессии:
-
-    node scripts/smoke_backend.mjs
-
-После запуска Minecraft из Launcher проверьте интерфейс настроек, SkinView3D, переключение вкладок, применение Minecraft Options, вход в тестовый Superflat по FIND MATCH, выход обратно в лобби, Alt+F4, повторное открытие экрана и работу локальных настроек при недоступном backend. Для проверки только сервера ресурсов можно определить его loopback-порт и выполнить:
-
-    node scripts/smoke_live_lobby.mjs http://127.0.0.1:<port>
-
-Этот HTTP smoke проверяет CSP, выдачу ресурсов, защиту скина и отсутствие устаревших HTTP-команд. Он не выполняет IPC и не подтверждает работу MCEF; нативные команды проверяются внутри запущенной игры.
-
-Для воспроизводимой проверки WebSocket resume временно остановите только сервис `luminants-api` на локальном Docker Compose, затем запустите его снова. В интерфейсе должно отразиться переподключение и позднее `READY/CONNECTED`; графика, звук, FPS лобби и выход должны оставаться доступными во время сбоя. PostgreSQL/Redis при этом остаются запущенными.
-
-Реальный прогон session/join + hasJoined требует действующей учётной записи Ely.by. Запуск в Minecraft требует графической среды и нативных компонентов MCEF. Непроверенные внешние интеграции остаются ограничениями до отдельного live-теста.
-
-Центральная фигура рендерится библиотекой SkinView3D 3.4.2 с Ely.by-скином, вторым слоем, Classic/Slim, Idle и управлением камерой. При недоступности WebGL показывается статичная текстура лица. WebGL-контекст создаётся только на активной вкладке с доступным скином и освобождается при закрытии. Фоновая сцена — зацикленное WebM-видео, а не интерактивный мир с рендером блоков.
-
-## Настройки Minecraft и производительность лобби
-
-Экран настроек имеет четыре категории: «Общие», «Управление», «Графика», «Звук». Нативные параметры берутся на клиентском потоке из `Minecraft.options` и его `OptionInstance`: чувствительность и инверсия мыши, автоматический прыжок, VSync, полноэкранный режим, игровой FPS, GUI scale, FOV, дальность прорисовки/симуляции/сущностей, пресет графики, облака, частицы, Mipmap, яркость, покачивание камеры, тени сущностей, категории звука Minecraft. Ванильная категория музыки намеренно остаётся выключенной механизмом Luminants, поэтому не предлагается как отдельная настройка. Установленный Sodium может добавлять собственные опции; неподтверждённые API Sodium не используются, а нативные Minecraft Options остаются доступными.
-
-После открытия UI React получает начальный snapshot по `native.lobby.getState()`, а Java отправляет обновления состояния при изменении ревизии и телеметрию раз в секунду через JCEF main-frame JavaScript event. Применение настроек вызывает типизированную `native.settings.apply(native, lobby)`; изменения валидируются до применения и выполняются на Minecraft client thread через `OptionInstance.set()` и `Options.save()`. Переключение вкладок, движение ползунков и вращение SkinView3D работают непосредственно в React; **каждый запуск открывается на вкладке «Играть»**, а старое значение `selectedTab` в конфигурации игнорируется при сохранении прочих пользовательских параметров. При ошибке нативной команды показывается небольшое уведомление, не сбрасывающее состояние сети. Ползунки хранят локальный draft и сохраняются пакетом по «Применить». На выходе с черновиком предлагается применить или отменить; полноэкранный режим подтверждается отдельно либо возвращается через 12 секунд. Собственные настройки (музыка, анимации, видеофон, FPS лобби, эффекты) продолжают храниться в `config/luminants-ui.json`.
-
-В Minecraft 26.2 штатный `FramerateLimitTracker` ограничивает меню до 60 FPS независимо от настройки FPS в мире. Локальный Mixin только при активном `LuminantsScreen` меняет ветку `OUT_OF_LEVEL_MENU` на `lobbyFrameRate` (30/45/60/90/120), сохраняя ограничения для свёрнутого окна, AFK и игрового мира. MCEF устанавливает соответствующий windowless frame rate после первого `OnPaint` и считывает его через `getWindowlessFrameRate()`; IPC-события и экран настроек отдельно показывают подтверждённый лимит и фактическую частоту `OnPaint`. Значения 90/120 требуют проверки реальной производительности в MCEF: успешный запрос к JCEF сам по себе не гарантирует соответствующий реальный FPS. WebM-источник имеет 30 FPS, независимо от лимита CEF.
-
-Отключение видеофона размонтирует HTMLVideoElement и освобождает источник, вместо скрытия CSS; отображается встроенный постер. При сворачивании игры приостанавливается видеовоспроизведение и прекращаются запросы кадров SkinView3D; выключение анимации сохраняет возможность вращать персонажа. Превью из `fabric_mod/evidence/settings-mvp-*-preview.png` показывает композицию настроек в браузере; оно не доказывает работу Minecraft Options, Ely.by или WebGL внутри MCEF. На снимке `settings-mvp-graphics-mocked-native-preview.png` значения нативных опций сгенерированы из метаданных Java-сервиса исключительно для демонстрации заполненного интерфейса; никаких показанных значений браузерный предпросмотр не сохраняет в Minecraft.
-
-На первом тике после запуска Minecraft мод сохраняет громкость ванильной категории Music равной нулю. После завершения экрана Mojang и открытия лобби Minecraft SoundManager воспроизводит `lobby_bg_matchmaking.ogg` по кругу, в том числе пока идёт авторизация. Это перекодированная в Ogg Vorbis версия оригинального файла `assets/lobby_bg_matchmaking.mp3` (который фактически был AAC в контейнере M4A). Музыка управляется собственной настройкой Luminants и категорией Minecraft Master, поэтому выключенная ванильная музыка не заглушает трек мода. Воспроизведение прекращается при выходе из лобби и закрытии игры. Начальная заставка «АВТОРИЗАЦИЯ» остаётся на экране минимум четыре секунды после завершения её появления, даже при мгновенном подтверждении сессии.
-
-Нынешний backend не отдаёт счёт раундов отдельным полем истории; интерфейс показывает реальные дату, соперника, итог, техническую причину и изменения Elo без выдуманного счёта.
+The canonical design resources live in `luminants-design-kit/DESIGN.md`, `luminants-design-kit/src/styles/luminants.tokens.css`, `assets/settings.jpg` and the project skill `.agents/skills/luminants-owo-ui/SKILL.md` at repository root.

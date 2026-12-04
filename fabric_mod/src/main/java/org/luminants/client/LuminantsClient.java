@@ -1,7 +1,6 @@
 package org.luminants.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.dimaskama.mcef.api.MCEFApi;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -16,7 +15,6 @@ import java.nio.file.Path;
 /** Fabric entrypoint for the title-screen lobby. */
 public final class LuminantsClient implements ClientModInitializer {
     private static volatile LobbyRuntime runtime;
-    private static volatile MCEFApi.Initialization mcefInitialization;
     private static boolean firstTitle = true;
     private static boolean vanillaMusicMuted;
     private final LobbyMusic lobbyMusic = new LobbyMusic();
@@ -28,8 +26,6 @@ public final class LuminantsClient implements ClientModInitializer {
     public void onInitializeClient() {
         if (isDisabled()) return;
         LobbyMusic.register();
-        // Native Chromium initializes asynchronously; the render thread never awaits it.
-        mcefInitialization = MCEFApi.initialize();
         ClientTickEvents.END_CLIENT_TICK.register(minecraft -> {
             if (!vanillaMusicMuted) {
                 // Luminants owns lobby music independently of Minecraft's Music slider.
@@ -65,15 +61,10 @@ public final class LuminantsClient implements ClientModInitializer {
         }
     }
 
-    static MCEFApi.Initialization mcefInitialization() {
-        return mcefInitialization;
-    }
-
     /**
-     * Minecraft.stop() does not remove the current Screen. Release Chromium
-     * before MCEF Modern's later CLIENT_STOPPING callback disposes CefApp.
-     * The window-close path calls stop() from the render thread. Never queue
-     * a late native teardown that might run after CefApp has been disposed.
+     * Minecraft.stop() does not automatically remove its active Screen.
+     * Release native lobby textures and decoder on the render thread before
+     * shutdown; subsequent removal is idempotent.
      */
     public static void closeLobbyBeforeMinecraftStop(Minecraft minecraft) {
         if (!RenderSystem.isOnRenderThread()) return;
@@ -81,7 +72,7 @@ public final class LuminantsClient implements ClientModInitializer {
             try {
                 lobbyScreen.removed();
             } catch (RuntimeException ignored) {
-                // A native browser teardown failure must not prevent stop().
+                // Resource teardown must never prevent Minecraft shutdown.
             }
         }
     }

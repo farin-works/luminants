@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Owns Ely.by join, backend session token and the WebSocket lifecycle.
  *
- * The Ely.by token never enters the browser, logs, or backend. Backend proof is
+ * The Ely.by token never enters the native presentation state, logs, or backend. Backend proof is
  * based on its own challenge + Ely.by hasJoined, not on an untrusted nickname.
  */
 final class RealtimeClient implements AutoCloseable {

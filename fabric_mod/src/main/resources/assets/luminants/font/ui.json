@@ -1,0 +1,11 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "luminants:font/inter.ttf",
+      "shift": [0.0, 0.0],
+      "size": 12.0,
+      "oversample": 3.0
+    }
+  ]
+}

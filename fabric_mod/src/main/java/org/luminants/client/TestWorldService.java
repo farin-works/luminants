@@ -138,7 +138,7 @@ final class TestWorldService {
         throw new IOException("Cannot allocate a unique test world save ID");
     }
 
-    /** Give Chromium both a later client tick and wall-clock time to deliver IPC. */
+    /** Let the native UI finish its click callback before the world transition. */
     static final class LaunchDelay {
         private boolean armed;
         private int ticks;

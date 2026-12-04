@@ -1,6 +1,5 @@
 package org.luminants.client;
 
-import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -11,14 +10,12 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 /**
- * Thread-safe state boundary between native Minecraft/networking and the browser.
+ * Thread-safe state boundary between native Minecraft presentation and networking.
  * No opaque backend token or Ely.by access token is ever placed in this state.
  */
 final class LobbyRuntime implements AutoCloseable {
-    private static final Gson GSON = new Gson();
     private final Object lock = new Object();
     private final LobbySettings settings;
     private final Minecraft minecraft;
@@ -44,7 +41,6 @@ final class LobbyRuntime implements AutoCloseable {
     private String historyStatus = "LOADING";
     private String leaderboardStatus = "LOADING";
     private int leaderboardPage;
-    private String skinModel = "wide";
     private String profileStatus = "LOADING";
     private volatile boolean verified;
     private volatile boolean closed;
@@ -348,95 +344,85 @@ final class LobbyRuntime implements AutoCloseable {
         }
     }
 
-    void skinModel(String nickname, String model) {
-        if (!"slim".equals(model) && !"wide".equals(model)) return;
+    /** Native UI commands operate on the client thread, without JSON dispatch. */
+    boolean retryConnection() {
+        if (closed) return false;
+        realtime.retry();
+        return true;
+    }
+
+    boolean selectMode(String mode) {
+        if (closed || !LobbySettings.MODES.contains(mode)) return false;
+        if (settings.mode().equals(mode)) return true;
+        settings.setMode(mode);
         synchronized (lock) {
-            if (!verified || account == null
-                    || !nickname.equalsIgnoreCase(jsonString(account, "nickname"))) return;
-            if (skinModel.equals(model)) return;
-            skinModel = model;
+            leaderboardPage = 0;
             updateVersion++;
         }
+        if (verified) refreshModeData();
+        return true;
+    }
+
+    boolean selectLeaderboardPage(int page) {
+        if (closed || page < 0 || page > 1000) return false;
+        synchronized (lock) {
+            if (leaderboardPage == page) return true;
+            leaderboardPage = page;
+            updateVersion++;
+        }
+        if (verified) refreshModeData();
+        return true;
+    }
+
+    boolean refreshRequested() {
+        if (closed) return false;
+        if (verified) refreshPublicData();
+        return true;
+    }
+
+    boolean changeCountry(String country) {
+        if (closed || !verified || country == null || !country.matches("[A-Z]{2}")) return false;
+        updateCountry(country);
+        return true;
+    }
+
+    boolean nativeNavigation(String action) {
+        if (closed || (!"exit".equals(action) && !"openLauncher".equals(action))) return false;
+        minecraft.execute(() -> LuminantsClient.handleUiNavigation(action));
+        return true;
     }
 
     long version() { return updateVersion; }
 
-    String loadingErrorMessage() {
-        synchronized (lock) { return errorMessage; }
-    }
-
-    /** Called on the Minecraft thread. Network callbacks never grant access to game actions. */
-    CompletableFuture<Boolean> action(JsonObject request) {
-        if (closed || request == null || !request.has("type")) return CompletableFuture.completedFuture(false);
-        try {
-            String type = request.get("type").getAsString();
-            switch (type) {
-                case "retry" -> { realtime.retry(); return CompletableFuture.completedFuture(true); }
-                case "setMode" -> {
-                    String mode = jsonString(request, "mode");
-                    if (!LobbySettings.MODES.contains(mode)) return CompletableFuture.completedFuture(false);
-                    settings.setMode(mode);
-                    synchronized (lock) { leaderboardPage = 0; }
-                    if (verified) refreshModeData();
-                    synchronized (lock) { updateVersion++; }
-                    return CompletableFuture.completedFuture(true);
-                }
-                case "setLeaderboardPage" -> {
-                    if (!request.has("page")) return CompletableFuture.completedFuture(false);
-                    int page = request.get("page").getAsInt();
-                    if (page < 0 || page > 1000) return CompletableFuture.completedFuture(false);
-                    synchronized (lock) { leaderboardPage = page; }
-                    if (verified) refreshModeData();
-                    synchronized (lock) { updateVersion++; }
-                    return CompletableFuture.completedFuture(true);
-                }
-                case "refresh" -> {
-                    if (verified) refreshPublicData();
-                    return CompletableFuture.completedFuture(true);
-                }
-                case "setCountry" -> {
-                    String country = jsonString(request, "countryCode");
-                    if (!verified || !country.matches("[A-Z]{2}")) return CompletableFuture.completedFuture(false);
-                    updateCountry(country);
-                    return CompletableFuture.completedFuture(true);
-                }
-                case "applyOptions" -> {
-                    if (fullscreenConfirmationPending()) return CompletableFuture.completedFuture(false);
-                    JsonObject nativeChanges = request.has("native") && request.get("native").isJsonObject()
-                            ? request.getAsJsonObject("native").deepCopy() : null;
-                    JsonObject lobbyChanges = request.has("lobby") && request.get("lobby").isJsonObject()
-                            ? request.getAsJsonObject("lobby").deepCopy() : null;
-                    if (nativeChanges == null || lobbyChanges == null
-                            || !settings.validateBatch(lobbyChanges) || !nativeOptions.validate(nativeChanges))
-                        return CompletableFuture.completedFuture(false);
-                    JsonObject previousNative = nativeOptions.snapshot();
-                    JsonObject previousLobby = settings.asJson();
-                    boolean beforeFullscreen = nativeOptions.fullscreenValue();
-                    boolean provisional = nativeChanges.has("fullscreen")
-                            && nativeChanges.get("fullscreen").getAsBoolean() != beforeFullscreen;
-                    boolean ok = nativeOptions.apply(nativeChanges, provisional) && settings.applyBatch(lobbyChanges);
-                    boolean fullscreenChanged = nativeOptions.fullscreenValue() != beforeFullscreen;
-                    if (fullscreenChanged) {
-                        fullscreenConfirmation.start(beforeFullscreen, nativeOptions.fullscreenValue());
-                        if (!ok) cancelFullscreenConfirmation();
-                    }
-                    if (!previousNative.equals(nativeOptions.snapshot()) || !previousLobby.equals(settings.asJson())) {
-                        synchronized (lock) {
-                            settingsRevision++;
-                            updateVersion++;
-                        }
-                    }
-                    return CompletableFuture.completedFuture(ok);
-                }
-                case "exit", "openLauncher" -> {
-                    minecraft.execute(() -> LuminantsClient.handleUiNavigation(type));
-                    return CompletableFuture.completedFuture(true);
-                }
-                default -> { return CompletableFuture.completedFuture(false); }
-            }
-        } catch (RuntimeException invalid) {
-            return CompletableFuture.completedFuture(false);
+    /**
+     * Native UI transaction. Only the Minecraft thread may invoke this method;
+     * all changes are validated before writing Options or local preferences.
+     */
+    boolean applySettings(JsonObject nativeChanges, JsonObject lobbyChanges, long expectedRevision) {
+        if (closed || fullscreenConfirmationPending() || nativeChanges == null || lobbyChanges == null)
+            return false;
+        refreshNativeOptions();
+        if (expectedRevision != settingsRevision()
+                || !settings.validateBatch(lobbyChanges) || !nativeOptions.validate(nativeChanges))
+            return false;
+        JsonObject previousNative = nativeOptions.snapshot();
+        JsonObject previousLobby = settings.asJson();
+        boolean beforeFullscreen = nativeOptions.fullscreenValue();
+        boolean provisional = nativeChanges.has("fullscreen")
+                && nativeChanges.get("fullscreen").getAsBoolean() != beforeFullscreen;
+        boolean ok = nativeOptions.apply(nativeChanges, provisional) && settings.applyBatch(lobbyChanges);
+        boolean fullscreenChanged = nativeOptions.fullscreenValue() != beforeFullscreen;
+        if (fullscreenChanged) {
+            fullscreenConfirmation.start(beforeFullscreen, nativeOptions.fullscreenValue());
+            if (!ok) cancelFullscreenConfirmation();
         }
+        if (!previousNative.equals(nativeOptions.snapshot()) || !previousLobby.equals(settings.asJson())) {
+            synchronized (lock) {
+                settingsRevision++;
+                updateVersion++;
+            }
+        }
+        return ok;
     }
 
     JsonObject snapshot() {
@@ -471,8 +457,6 @@ final class LobbyRuntime implements AutoCloseable {
             output.addProperty("historyStatus", historyStatus);
             output.addProperty("leaderboardStatus", leaderboardStatus);
             output.addProperty("leaderboardPage", leaderboardPage);
-            output.addProperty("skinUrl", verified ? "/api/skin" : "");
-            output.addProperty("skinModel", skinModel);
             JsonElement selectedRating = null;
             if (ratings != null && ratings.has("items") && ratings.get("items").isJsonArray()) {
                 for (JsonElement item : ratings.getAsJsonArray("items")) {

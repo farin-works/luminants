@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Close the active browser before MCEF Modern handles CLIENT_STOPPING. */
+/** Release the native lobby's video and GPU resources before Minecraft shuts down. */
 @Mixin(Minecraft.class)
 public abstract class MinecraftShutdownMixin {
     @Inject(method = "stop", at = @At("HEAD"))
