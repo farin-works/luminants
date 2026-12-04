@@ -1,5 +1,6 @@
 import {memo,useEffect,useRef,useState} from 'react';
 import './video-background.css';
+import {VideoHealth} from './video-health';
 
 interface Props {
  revealed:boolean; cinematic:boolean; reducedMotion?:boolean;enabled?:boolean;paused?:boolean;
@@ -13,36 +14,63 @@ export const LobbyVideoBackground=memo(function LobbyVideoBackground({revealed,c
  const callbacks=useRef({onReady,onRevealComplete,onCinematicComplete,onError});
  callbacks.current={onReady,onRevealComplete,onCinematicComplete,onError};
  const [fallback,setFallback]=useState(false);
+ const pausedRef=useRef(paused);
+ pausedRef.current=paused;
+ const setPlayback=useRef<(playing:boolean)=>void>(()=>{});
  useEffect(()=>{if(enabled)setFallback(false);},[enabled]);
  useEffect(()=>{
   if(!enabled)callbacks.current.onReady();
  },[enabled]);
  useEffect(()=>{
   const el=video.current;if(!el||!enabled)return;
-  let disposed=false,ready=false,recovering=false,lastTime=el.currentTime,lastProgress=performance.now();
-  const signal=()=>{if(!disposed&&!ready){ready=true;clearTimeout(timeout);callbacks.current.onReady();}};
+  const health=new VideoHealth();
+  let disposed=false,ready=false,recovering=false,lastTime=el.currentTime;
+  let watchdog=0,operation=0,wantsPlayback=false;
+  const stopWatchdog=()=>{if(watchdog){window.clearInterval(watchdog);watchdog=0;}};
+  const signal=()=>{if(!disposed&&!ready){ready=true;callbacks.current.onReady();}};
   const fail=(reason:string)=>{
    if(disposed||recovering)return;
-   recovering=true;el.pause();console.warn('[Luminants] Lobby video:',reason);callbacks.current.onError?.(reason);
+   recovering=true;operation++;stopWatchdog();health.fail();
+   el.pause();console.warn('[Luminants] Lobby video:',reason);callbacks.current.onError?.(reason);
    setFallback(true);signal();
   };
-  const decoded=()=>{if(disposed||recovering||el.readyState<2||!el.videoWidth)return;lastProgress=performance.now();signal();};
-  const progress=()=>{if(disposed||recovering)return;if(Math.abs(el.currentTime-lastTime)>.05){lastTime=el.currentTime;lastProgress=performance.now();}};
+  const decoded=()=>{if(disposed||recovering||el.readyState<2||!el.videoWidth)return;health.decoded(performance.now());signal();};
+  const progress=()=>{
+   if(disposed||recovering)return;
+   if(Math.abs(el.currentTime-lastTime)>.05){lastTime=el.currentTime;health.progress(performance.now());}
+  };
   const error=()=>fail(`media error ${el.error?.code??'unknown'}`);
-  const timeout=window.setTimeout(()=>fail('first decoded frame timed out'),12000);
-  const watchdog=window.setInterval(()=>{if(ready&&!recovering&&performance.now()-lastProgress>6500)fail('playback stopped advancing');},1500);
+  setPlayback.current=(playing:boolean)=>{
+   if(disposed||recovering||playing===wantsPlayback)return;
+   wantsPlayback=playing;
+   const version=++operation;
+   if(!playing){health.pause();stopWatchdog();el.pause();return;}
+   health.resume(performance.now());
+   watchdog=window.setInterval(()=>{
+    const problem=health.check(performance.now());
+    if(problem)fail(problem);
+   },1000);
+   void el.play().catch(()=>{
+    if(!disposed&&version===operation&&wantsPlayback)fail('playback unavailable');
+   });
+  };
   el.addEventListener('loadeddata',decoded);el.addEventListener('playing',decoded);
   el.addEventListener('timeupdate',progress);el.addEventListener('error',error);
   if(el.readyState>=2)decoded();
   // Chromium running as an offscreen MCEF browser may report document.hidden
   // even while its texture is visible in Minecraft. Never gate playback on it.
-  if(!paused)void el.play().catch(()=>fail('playback unavailable'));
-  return()=>{disposed=true;clearTimeout(timeout);clearInterval(watchdog);el.removeEventListener('loadeddata',decoded);el.removeEventListener('playing',decoded);el.removeEventListener('timeupdate',progress);el.removeEventListener('error',error);el.pause();el.removeAttribute('src');el.load();};
+  setPlayback.current(!pausedRef.current);
+  return()=>{
+   disposed=true;operation++;health.dispose();stopWatchdog();setPlayback.current=()=>{};
+   el.removeEventListener('loadeddata',decoded);
+   el.removeEventListener('playing',decoded);
+   el.removeEventListener('timeupdate',progress);
+   el.removeEventListener('error',error);
+   el.pause();el.removeAttribute('src');el.load();
+  };
  },[enabled]);
  useEffect(()=>{
-  const el=video.current;if(!el||!enabled||fallback)return;
-  if(paused)el.pause();
-  else void el.play().catch(()=>setFallback(true));
+  if(enabled&&!fallback)setPlayback.current(!paused);
  },[paused,enabled,fallback]);
  useEffect(()=>{
   if(!revealed)return;const el=layer.current;if(!el)return;
@@ -60,7 +88,7 @@ export const LobbyVideoBackground=memo(function LobbyVideoBackground({revealed,c
  },[cinematic,reducedMotion]);
  return <div className="luminants-video-layer" ref={layer} data-revealed={revealed} data-reduced={reducedMotion} aria-hidden="true">
   <div className="luminants-video-scene" ref={scene} data-cinematic={cinematic}>
-   {enabled&&!fallback?<video ref={video} src={webm} poster={poster} autoPlay muted loop playsInline preload="auto" className="luminants-lobby-video"/>:<img className="luminants-lobby-poster" src={poster} alt=""/>}
+   {enabled&&!fallback?<video ref={video} src={webm} poster={poster} autoPlay={!paused} muted loop playsInline preload="auto" className="luminants-lobby-video"/>:<img className="luminants-lobby-poster" src={poster} alt=""/>}
   </div>
  </div>;
 });

@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {IdleAnimation, SkinViewer} from 'skinview3d';
-import type {Palette} from './bridge';
+import {FrameScheduler} from './frame-scheduler';
 
 interface Props {
  url?:string;
@@ -8,14 +8,14 @@ interface Props {
  rotation:number;
  onRotate:(delta:number)=>void;
  onReset:()=>void;
- onPalette:(palette?:Palette)=>void;
+ skinRevision?:number|string;
  animated?:boolean;
  frameRate?:number;
  windowActive?:boolean;
 }
 
 /** One WebGL viewer for the active tab. The viewer owns its canvas and controls. */
-export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,animated=true,frameRate=60,windowActive=true}:Props){
+export function SkinPreview({url,skinModel,rotation,onRotate,onReset,skinRevision,animated=true,frameRate=60,windowActive=true}:Props){
  const container=useRef<HTMLDivElement>(null);
  const viewer=useRef<SkinViewer|null>(null);
  const active=useRef(windowActive);
@@ -25,8 +25,12 @@ export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,a
  const loadedSkin=useRef('');
  const loadVersion=useRef(0);
  const [unavailable,setUnavailable]=useState(false);
+ const settings=useRef({animated,frameRate,windowActive});
+ const invalidate=useRef<()=>void>(()=>{});
+ const resetSchedule=useRef<()=>void>(()=>{});
 
  active.current=windowActive;
+ settings.current={animated,frameRate,windowActive};
 
  useEffect(()=>{
   const host=container.current;
@@ -44,6 +48,23 @@ export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,a
    return;
   }
   viewer.current=instance;
+  const clock=new FrameScheduler();
+  let disposed=false,contextLost=false,raf=0,dirty=true;
+  const cancel=()=>{if(raf){window.cancelAnimationFrame(raf);raf=0;}};
+  const request=()=>{if(!disposed&&!contextLost&&active.current&&!raf)raf=window.requestAnimationFrame(draw);};
+  const draw=(now:number)=>{
+   raf=0;
+   if(disposed||contextLost||!active.current)return;
+   const animating=settings.current.animated&&skinReady.current;
+   if(animating){
+    const next=clock.step(now,settings.current.frameRate);
+    if(next.render){idle.current?.update(instance.playerObject,next.delta);dirty=true;}
+   }
+   if(dirty){instance.render();dirty=false;}
+   if(animating)request();
+  };
+  invalidate.current=()=>{dirty=true;request();};
+  resetSchedule.current=()=>{cancel();clock.reset();dirty=true;request();};
   instance.autoRotate=false;
   // Only the library's built-in ambient/camera lights are used.
   instance.globalLight.intensity=2.4;
@@ -51,82 +72,104 @@ export function SkinPreview({url,skinModel,rotation,onRotate,onReset,onPalette,a
   instance.controls.enablePan=false;
   instance.controls.enableZoom=false;
   instance.playerObject.rotation.y=-Math.PI/7;
-  const resize=()=>{if(!host.isConnected)return;instance.setSize(Math.max(1,host.clientWidth),Math.max(1,host.clientHeight));if(active.current)instance.render();};
+  let width=0,height=0;
+  const resize=()=>{
+   if(!host.isConnected)return;
+   const nextWidth=Math.max(1,host.clientWidth),nextHeight=Math.max(1,host.clientHeight);
+   if(width===nextWidth&&height===nextHeight)return;
+   width=nextWidth;height=nextHeight;
+   instance.setSize(width,height);
+   invalidate.current();
+  };
   const observer=new ResizeObserver(resize);
   observer.observe(host);
-  const renderOnce=()=>{if(active.current)instance.render();};
+  const renderOnce=()=>invalidate.current();
   instance.controls.addEventListener('change',renderOnce);
-  const lost=(event:Event)=>{event.preventDefault();skinReady.current=false;setUnavailable(true);};
+  const lost=(event:Event)=>{event.preventDefault();contextLost=true;cancel();setUnavailable(true);};
+  const restored=()=>{if(disposed)return;contextLost=false;clock.reset();setUnavailable(false);invalidate.current();};
   canvas.addEventListener('webglcontextlost',lost);
+  canvas.addEventListener('webglcontextrestored',restored);
   resize();
   return()=>{
+   disposed=true;cancel();invalidate.current=()=>{};resetSchedule.current=()=>{};
    loadVersion.current++;
    loadedSkin.current='';
    skinReady.current=false;
    observer.disconnect();
    instance.controls.removeEventListener('change',renderOnce);
    canvas.removeEventListener('webglcontextlost',lost);
+   canvas.removeEventListener('webglcontextrestored',restored);
    instance.dispose();
    viewer.current=null;
    canvas.remove();
   };
  },[Boolean(url)]);
 
- // Zero RAF callbacks while minimized, on hidden tabs, or with animation off.
+ // One RAF owner. When animation is disabled, controls/resize/skin changes
+ // schedule a single coalesced render without a background WebGL render loop.
  useEffect(()=>{
-  const instance=viewer.current;
-  if(!instance||!animated||!windowActive||!url)return;
-  let raf=0,last=0;
-  const frame=(now:number)=>{
-   raf=window.requestAnimationFrame(frame);
-   if(!skinReady.current)return;
-   const interval=1000/Math.max(1,Math.min(120,frameRate));
-   if(now-last<interval)return;
-   const delta=last===0?0:Math.min(.1,(now-last)/1000);
-   last=now;
-   idle.current?.update(instance.playerObject,delta);
-   instance.render();
-  };
-  raf=window.requestAnimationFrame(frame);
-  return()=>window.cancelAnimationFrame(raf);
+  resetSchedule.current();
  },[animated,windowActive,frameRate,Boolean(url)]);
 
  useEffect(()=>{
   const instance=viewer.current;
   if(!instance)return;
-  if(!url){instance.loadSkin(null);skinReady.current=false;setUnavailable(true);onPalette(undefined);return;}
-  const key=url+'|'+(skinModel||'auto-detect');
+  if(!url){instance.loadSkin(null);skinReady.current=false;setUnavailable(true);invalidate.current();return;}
+  const key=url+'|'+(skinModel||'auto-detect')+'|'+String(skinRevision??'');
   if(loadedSkin.current===key)return;
   loadedSkin.current=key;
+  skinReady.current=false;
   const version=++loadVersion.current;
   const model=skinModel==='slim'?'slim':skinModel==='wide'||skinModel==='classic'?'default':'auto-detect';
-  void instance.loadSkin(url!,{model}).then(()=>{
-   if(version===loadVersion.current&&!instance.disposed){skinReady.current=true;setUnavailable(false);instance.render();}
-  }).catch(error=>{
-   if(version===loadVersion.current){skinReady.current=false;setUnavailable(true);console.warn('[Luminants] Skin texture unavailable',error);}
-  });
-  onPalette(undefined);
- },[url,skinModel,onPalette]);
+  // Loading the URL directly in SkinViewer starts an asynchronous operation
+  // that may mutate the viewer after the account has already changed. Decode
+  // independently and hand over only the current image to the active viewer.
+  const image=new Image();
+  image.crossOrigin='anonymous';
+  const apply=()=>{
+   if(version!==loadVersion.current||instance.disposed)return;
+   try{
+    // HTMLImageElement is a synchronous SkinView3D source.
+    instance.loadSkin(image,{model});
+    skinReady.current=true;
+    setUnavailable(false);
+    resetSchedule.current();
+   }catch(error){
+    skinReady.current=false;setUnavailable(true);
+    console.warn('[Luminants] Skin texture unavailable',error);
+   }
+  };
+  image.onload=apply;
+  image.onerror=()=>{
+   if(version===loadVersion.current){
+    skinReady.current=false;setUnavailable(true);
+    console.warn('[Luminants] Skin texture unavailable');
+   }
+  };
+  const source=skinRevision===undefined?url:url+(url.includes('?')?'&':'?')+'lmSkinRevision='+encodeURIComponent(String(skinRevision));
+  image.src=source;
+  return()=>{image.onload=null;image.onerror=null;loadVersion.current++;};
+ },[url,skinModel,skinRevision]);
 
  useEffect(()=>{
   const instance=viewer.current;
   if(!instance)return;
   instance.playerObject.rotation.y=(-25+rotation)*Math.PI/180;
-  if(active.current)instance.render();
+  invalidate.current();
  },[rotation]);
 
  useEffect(()=>{
   const instance=viewer.current;
   if(!instance)return;
-  if(!animated){instance.animation=null;instance.render();}
+  if(!animated){instance.animation=null;invalidate.current();}
  },[animated]);
 
  return <div ref={container} className='skin-model' tabIndex={0}
   aria-label='3D-модель игрока. Перетащите мышью для вращения, дважды нажмите для сброса.'
-  onDoubleClick={()=>{viewer.current?.resetCameraPose();onReset();}}
+  onDoubleClick={()=>{viewer.current?.resetCameraPose();onReset();invalidate.current();}}
   onKeyDown={event=>{
    if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();onRotate(event.key==='ArrowLeft'?-15:15);}
-   if(event.key==='Enter'){viewer.current?.resetCameraPose();onReset();}
+   if(event.key==='Enter'){viewer.current?.resetCameraPose();onReset();invalidate.current();}
   }}>
   {unavailable?<div className='skin-static' role='img' aria-label='Статичный скин игрока'>
    {url?<><span style={{backgroundImage:`url(${url})`}}/><span className='skin-static-hat' style={{backgroundImage:`url(${url})`}}/></>:null}
