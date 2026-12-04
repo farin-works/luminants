@@ -17,6 +17,8 @@ pnpm tauri dev
 
 No environment variable or separate manifest server is needed. The exact game configuration is stored in **[`src/assets/manifest.json`](src/assets/manifest.json)** and compiled into the native executable. The launcher background is **[`src/assets/bg.webp`](src/assets/bg.webp)**. Edits to either file ship only with a new launcher build. For editing rules and security implications, see [bundled game configuration](docs/bundled-manifest.md).
 
+The first-party Fabric JAR is a generated build artifact and is intentionally excluded from Git. On a fresh checkout, run `fabric_mod/scripts/package_launcher.sh` with a Java 25 JDK before building the Launcher; it generates `src-tauri/resources/luminants-fabric.jar` and synchronizes the manifest's hash, size and revision. The Rust build requires this local file for `include_bytes!`.
+
 On application startup, missing or corrupted managed game files **or a missing/corrupt authlib-injector** automatically trigger installation or repair using official Mojang/Fabric and pinned approved HTTPS artifact endpoints. An older, otherwise healthy install is upgraded with the agent by the normal repair path. If the agent is removed while the launcher is already open, Play is blocked and the UI offers Repair instead of downloading in the launch path. **Running development/build/test commands does not initiate a Minecraft download.**
 
 ## Validation
