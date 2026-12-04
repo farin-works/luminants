@@ -94,10 +94,17 @@ public final class LuminantsScreen extends Screen {
     @Override
     public void tick() {
         samplePerformance();
+        runtime.refreshNativeOptions();
+    }
+
+    /** Read by the client-only frame limiter mixin while this is the active screen. */
+    public int frameRateLimit() {
+        return runtime.lobbyFrameRate();
     }
 
     private void samplePerformance() {
         Minecraft minecraft = Minecraft.getInstance();
+        performance.setTargetFrameRate(frameRateLimit());
         performance.sample(minecraft.getFps(),
                 minecraft.isWindowActive() && !minecraft.getWindow().isIconified(), System.nanoTime());
     }

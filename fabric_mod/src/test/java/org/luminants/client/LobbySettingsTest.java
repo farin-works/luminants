@@ -47,4 +47,27 @@ class LobbySettingsTest {
         assertTrue(settings.set("uiVolume", body));
         assertEquals(0, settings.asJson().get("uiVolume").getAsDouble());
     }
+
+    @Test void batchRejectsUnknownAndOutOfRangeLobbySettingsBeforeSaving() {
+        Path file = folder.resolve("config/luminants-ui.json");
+        LobbySettings settings = new LobbySettings(file);
+        JsonObject invalid = new JsonObject();
+        invalid.addProperty("lobbyFrameRate", 45);
+        invalid.addProperty("videoEnabled", false);
+        invalid.addProperty("musicVolume", 42);
+        assertFalse(settings.applyBatch(invalid));
+        assertEquals(60, settings.lobbyFrameRate());
+        assertTrue(settings.asJson().get("videoEnabled").getAsBoolean());
+        assertFalse(java.nio.file.Files.exists(file));
+
+        invalid.remove("musicVolume");
+        assertTrue(settings.applyBatch(invalid));
+        LobbySettings reloaded = new LobbySettings(file);
+        assertEquals(45, reloaded.lobbyFrameRate());
+        assertFalse(reloaded.asJson().get("videoEnabled").getAsBoolean());
+        JsonObject unsupported = new JsonObject();
+        unsupported.addProperty("lobbyFrameRate", 75);
+        assertFalse(reloaded.applyBatch(unsupported));
+        assertEquals(45, reloaded.lobbyFrameRate());
+    }
 }

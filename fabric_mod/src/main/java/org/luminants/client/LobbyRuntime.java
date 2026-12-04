@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Thread-safe state boundary between native Minecraft/networking and the browser.
@@ -20,6 +22,8 @@ final class LobbyRuntime implements AutoCloseable {
     private static final Gson GSON = new Gson();
     private final Object lock = new Object();
     private final LobbySettings settings;
+    private final Minecraft minecraft;
+    private final MinecraftOptionsService nativeOptions;
     private final RealtimeClient realtime;
     private final User gameIdentity;
 
@@ -47,8 +51,10 @@ final class LobbyRuntime implements AutoCloseable {
     private double playerRotation;
 
     LobbyRuntime(Minecraft minecraft) {
+        this.minecraft = minecraft;
         Path file = minecraft.gameDirectory.toPath().resolve("config/luminants-ui.json");
         settings = new LobbySettings(file);
+        nativeOptions = new MinecraftOptionsService(minecraft);
         gameIdentity = minecraft.getUser();
         realtime = new RealtimeClient(this, gameIdentity);
     }
@@ -67,6 +73,15 @@ final class LobbyRuntime implements AutoCloseable {
 
     float lobbyMusicVolume() {
         return settings.lobbyMusicVolume();
+    }
+
+    int lobbyFrameRate() {
+        return settings.lobbyFrameRate();
+    }
+
+    /** Called by LuminantsScreen on the game thread. Vanilla edits are reflected here. */
+    void refreshNativeOptions() {
+        nativeOptions.refresh();
     }
 
     void phase(String phase) {
@@ -303,6 +318,41 @@ final class LobbyRuntime implements AutoCloseable {
                     if (ok) synchronized (lock) { updateVersion++; }
                     return ok;
                 }
+                case "applyOptions" -> {
+                    JsonObject nativeChanges = request.has("native") && request.get("native").isJsonObject()
+                            ? request.getAsJsonObject("native").deepCopy() : null;
+                    JsonObject lobbyChanges = request.has("lobby") && request.get("lobby").isJsonObject()
+                            ? request.getAsJsonObject("lobby").deepCopy() : null;
+                    if (nativeChanges == null || lobbyChanges == null) return false;
+                    // The HTTP worker only queues this job. It never inspects Options,
+                    // renderer state or other non-thread-safe Minecraft objects.
+                    CompletableFuture<Boolean> applied = new CompletableFuture<>();
+                    minecraft.execute(() -> {
+                        try {
+                            if (applied.isCancelled() || closed) return;
+                            if (!settings.validateBatch(lobbyChanges) || !nativeOptions.validate(nativeChanges)) {
+                                applied.complete(false);
+                                return;
+                            }
+                            if (!nativeOptions.apply(nativeChanges)) {
+                                applied.complete(false);
+                                return;
+                            }
+                            boolean ok = settings.applyBatch(lobbyChanges);
+                            if (ok) synchronized (lock) { updateVersion++; }
+                            applied.complete(ok);
+                        } catch (RuntimeException failure) {
+                            applied.complete(false);
+                        }
+                    });
+                    try {
+                        return applied.get(5, TimeUnit.SECONDS);
+                    } catch (Exception interrupted) {
+                        applied.cancel(false);
+                        if (interrupted instanceof InterruptedException) Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
                 case "rotatePlayer" -> {
                     double delta = request.has("delta") ? request.get("delta").getAsDouble() : 0;
                     if (!Double.isFinite(delta) || Math.abs(delta) > 180) return false;
@@ -372,6 +422,7 @@ final class LobbyRuntime implements AutoCloseable {
         output.addProperty("selectedMode", settings.mode());
         output.addProperty("selectedTab", settings.tab());
         output.add("settings", settings.asJson());
+        output.add("nativeOptions", nativeOptions.snapshot());
         return output;
     }
 

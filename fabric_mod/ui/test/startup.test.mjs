@@ -28,6 +28,8 @@ test('video reveals first; loader awaits both its enter event and verified auth'
  assert.equal(state.stage,'loading');
  assert.equal(state.revealed,true);
  state=step(state,'loading-enter-complete');
+ assert.equal(state.stage,'loading','minimum authorization display time must elapse');
+ state=step(state,'authorization-minimum-elapsed');
  assert.equal(state.stage,'leaving-loading');
  state=step(state,'loading-exit-complete');
  assert.equal(state.stage,'cinematic');
@@ -41,6 +43,8 @@ test('loading stays until auth, reconnect locks actions and does not repeat cine
  let state=step(step(step(initialStartup(),'video-ready'),'reveal-complete'),'loading-enter-complete');
  assert.equal(state.stage,'loading');
  state=transitionStartup(state,{type:'connection',status:'ready'});
+ assert.equal(state.stage,'loading','ready connection must not skip the authorization minimum');
+ state=step(state,'authorization-minimum-elapsed');
  assert.equal(state.stage,'leaving-loading');
  state=step(step(state,'loading-exit-complete'),'cinematic-complete');
  assert.equal(state.stage,'ready');
@@ -71,6 +75,7 @@ test('a disconnect during zoom keeps the existing scene and skips replay',()=>{
  let state=step(step(initialStartup(),'video-ready'),'reveal-complete');
  state=step(state,'loading-enter-complete');
  state=transitionStartup(state,{type:'connection',status:'ready'});
+ state=step(state,'authorization-minimum-elapsed');
  state=step(state,'loading-exit-complete');
  assert.equal(state.stage,'cinematic');
  assert.equal(state.cinematicStarted,true);

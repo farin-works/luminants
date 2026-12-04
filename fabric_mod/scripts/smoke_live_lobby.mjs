@@ -19,17 +19,23 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base)) {
   assert.match(cookie ?? '', /^lm_ui=[A-Za-z0-9_-]+$/, 'Missing per-screen session cookie');
 
   const headers = {Cookie: cookie, Origin: base};
+  let actionToken;
   const state = async () => {
     const response = await fetch(base + '/api/state', {
       headers, signal: AbortSignal.timeout(6000), cache: 'no-store'
     });
     assert.equal(response.status, 200);
+    actionToken = response.headers.get('X-Luminants-Action-Token');
+    assert.match(actionToken ?? '', /^[A-Za-z0-9_-]{43}$/, 'Missing protected action CSRF token');
     return response.json();
   };
-  const action = async (data, status = 200) => {
+  const action = async (data, status = 200, missingOrigin = false) => {
+    if (!actionToken) await state();
+    const actionHeaders = {...headers, 'Content-Type': 'application/json', 'X-Luminants-Action-Token': actionToken};
+    if (missingOrigin) delete actionHeaders.Origin;
     const response = await fetch(base + '/api/action', {
       method: 'POST',
-      headers: {...headers, 'Content-Type': 'application/json'},
+      headers: actionHeaders,
       body: JSON.stringify(data), signal: AbortSignal.timeout(6000)
     });
     assert.equal(response.status, status, data.type + ' HTTP status');
@@ -63,6 +69,10 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base)) {
     assert.equal((await state()).selectedTab, 'LEADERBOARD');
     await action({type: 'setTab', tab: 'HISTORY'});
     assert.equal((await state()).selectedTab, 'HISTORY');
+    // MCEF Chromium can omit Origin on same-origin POST. Its per-screen
+    // HttpOnly cookie and action CSRF token must still allow navigation.
+    await action({type: 'setTab', tab: 'SETTINGS'}, 200, true);
+    assert.equal((await state()).selectedTab, 'SETTINGS');
 
     await action({type: 'queue.join', modeId: 'sumo'}, 400);
     await action({type: 'match.found', opponent: 'Fixture'}, 400);
