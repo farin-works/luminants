@@ -1,0 +1,72 @@
+{
+  "generatedAt": "2026-12-04T10:32:29.149Z",
+  "scope": "Isolated system Chrome + Vite DEV; not an MCEF/Minecraft performance result",
+  "viewport": "1280x720",
+  "cases": {
+    "lobby": {
+      "p50RafMs": 66.6,
+      "p95RafMs": 116.7,
+      "p99RafMs": 266.7,
+      "longTasks": 3,
+      "longTaskDurationMs": 977,
+      "videoDroppedFrames": 47,
+      "videoTotalFrames": 75,
+      "canvasCount": 1,
+      "webglContextCreates": 1,
+      "jsHeapUsedBytes": 12492272,
+      "taskDurationSeconds": 1.741315
+    },
+    "staticSkin": {
+      "p50RafMs": 50.1,
+      "p95RafMs": 66.7,
+      "p99RafMs": 66.7,
+      "longTasks": 0,
+      "longTaskDurationMs": 0,
+      "videoDroppedFrames": 36,
+      "videoTotalFrames": 75,
+      "canvasCount": 1,
+      "webglContextCreates": 1,
+      "jsHeapUsedBytes": 11167200,
+      "taskDurationSeconds": 0.075512
+    },
+    "staticSkinPoster": {
+      "p50RafMs": 16.7,
+      "p95RafMs": 16.7,
+      "p99RafMs": 16.8,
+      "longTasks": 0,
+      "longTaskDurationMs": 0,
+      "videoDroppedFrames": null,
+      "videoTotalFrames": null,
+      "canvasCount": 1,
+      "webglContextCreates": 1,
+      "jsHeapUsedBytes": 13749480,
+      "taskDurationSeconds": 0.054324
+    },
+    "settings": {
+      "p50RafMs": 16.7,
+      "p95RafMs": 16.7,
+      "p99RafMs": 16.8,
+      "longTasks": 0,
+      "longTaskDurationMs": 0,
+      "videoDroppedFrames": 0,
+      "videoTotalFrames": 0,
+      "canvasCount": 0,
+      "webglContextCreates": 1,
+      "jsHeapUsedBytes": 15272436,
+      "taskDurationSeconds": 0.049322
+    },
+    "graphics": {
+      "p50RafMs": 16.7,
+      "p95RafMs": 16.8,
+      "p99RafMs": 16.8,
+      "longTasks": 0,
+      "longTaskDurationMs": 0,
+      "videoDroppedFrames": 0,
+      "videoTotalFrames": 0,
+      "canvasCount": 0,
+      "webglContextCreates": 1,
+      "jsHeapUsedBytes": 18499364,
+      "taskDurationSeconds": 0.051151
+    }
+  }
+}
