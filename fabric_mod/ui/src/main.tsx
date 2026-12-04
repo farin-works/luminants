@@ -35,10 +35,9 @@ function App(){
  const nativeReady=hasVerifiedLobby(state);
  const connection=connectionStatus(state,false,startup.hasShownLobby);
  const authBlocked=state.phase==='error'&&/AUTH|SESSION|ACCOUNT|ELYBY|IDENTITY/.test((typeof state.error==='object'&&state.error?.code||'').toUpperCase());
- const offlineUi=!isPreview&&!authBlocked&&(state.phase==='error'||startup.hasShownLobby);
+ const offlineUi=!isPreview&&!authBlocked&&startup.hasShownLobby&&startup.stage==='error';
  const lobbyInteractive=(startup.stage==='ready'&&(isPreview||nativeReady))||offlineUi;
  const busy=useRef(false);
- const initializedTab=useRef(false);
  const settingsController=useRef<SettingsController|null>(null);
  const [leaveTarget,setLeaveTarget]=useState<Tab|null>(null);
  const [refreshingSettings,setRefreshingSettings]=useState(false);
@@ -77,12 +76,6 @@ function App(){
   });
   return()=>ctl.abort();
  },[announcedVersion,state.version,initialIpcFailed]);
- useEffect(()=>{
-  if(!isPreview&&!initializedTab.current&&state.selectedTab){
-   initializedTab.current=true;
-   setTab(state.selectedTab);
-  }
- },[state.selectedTab]);
  useEffect(()=>{const f=(e:KeyboardEvent)=>{if(e.key==='F9'){e.preventDefault();setPanel(v=>!v);} };window.addEventListener('keydown',f);return()=>window.removeEventListener('keydown',f);},[]);
  useEffect(()=>{if(isPreview)return;dispatchStartup({type:'connection',status:connection});},[connection]);
  useEffect(()=>{
@@ -135,12 +128,10 @@ function App(){
  }
  const selected=(MODES.find(m=>m.id===state.selectedMode)??MODES[0]);const rating=normalizeRating(state.currentRating?.modeId===selected.id?state.currentRating:state.ratings?.items?.find(r=>r.modeId===selected.id));const profile=state.profile??state.account;const currentTab=tab;
  const page=state.leaderboardPage??Math.floor((state.leaderboard?.offset??0)/30);const rows=state.leaderboard?.items??[];const canNext=state.leaderboard?.total!==undefined?(page+1)*30<state.leaderboard.total:rows.length===30;
- const navigate=(t:Tab)=>{
-  setTab(t);
-  if(!isPreview)void native.settings.saveTab(t).catch(e=>setNativeError(e instanceof Error?e.message:'Не удалось сохранить вкладку'));
- };
+ const navigate=(t:Tab)=>setTab(t);
  useEffect(()=>{if(isPreview||currentTab!=='settings')return;let active=true;setRefreshingSettings(true);void native.settings.get().then(next=>{if(active)setState(prev=>(next.version??0)<(prev.version??0)?prev:next);}).catch(e=>{if(active)setNativeError(e instanceof Error?e.message:'Не удалось обновить настройки');}).finally(()=>{if(active)setRefreshingSettings(false);});return()=>{active=false;setRefreshingSettings(false);};},[currentTab]);
  const go=(t:Tab)=>{
+  if(!lobbyInteractive)return;
   if(currentTab==='settings'&&t!=='settings'&&settingsController.current?.isBusy())return;
   if(currentTab==='settings'&&t!=='settings'&&settingsController.current?.hasChanges()){setLeaveTarget(t);return;}
   navigate(t);
@@ -148,7 +139,7 @@ function App(){
  useEffect(()=>{const onEscape=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!event.defaultPrevented&&!document.querySelector('[role=alertdialog], [role=listbox]')&&lobbyInteractive&&currentTab!=='play'){event.preventDefault();go('play');}};window.addEventListener('keydown',onEscape);return()=>window.removeEventListener('keydown',onEscape);},[currentTab,lobbyInteractive]);
  const empty=(status:string|undefined,label:string)=> <p className="empty">{status==='LOADING'?'Загрузка…':status==='ERROR'?'Не удалось загрузить данные. Нажмите «Обновить».':status==='READY'||status==='EMPTY'?label:'Данные пока недоступны'}</p>;
  const loadingActive=!offlineUi&&(startup.stage==='loading'||startup.stage==='reconnecting');
- const showContent=offlineUi||(startup.stage==='ready'||(startup.hasShownLobby&&['reconnecting','loading','leaving-loading'].includes(startup.stage)))&&(isPreview||nativeReady||startup.hasShownLobby);
+ const showContent=startup.hasShownLobby&&(startup.stage==='ready'||startup.stage==='reconnecting'||startup.stage==='leaving-loading'||offlineUi);
  const authMessage=(typeof state.error==='string'?state.error:state.error?.message)||'Не удалось подтвердить сессию Luminants';
  const [loadingTitle,loadingDescription]=startup.hasShownLobby&&startup.stage==='reconnecting'?['СОЕДИНЕНИЕ ПОТЕРЯНО','ПЕРЕПОДКЛЮЧЕНИЕ К ПЛАТФОРМЕ']:['АВТОРИЗАЦИЯ','ПРОВЕРКА СЕССИИ'];
  const nativeNotice=(nativeError&&!initialIpcFailed||!state.backendAvailable&&!isPreview&&offlineUi)?<div className="native-notice" role="status">
@@ -156,7 +147,7 @@ function App(){
   {nativeError?<button type="button" onClick={()=>setNativeError('')} aria-label="Скрыть уведомление">✕</button>:null}
  </div>:null;
  return <div className={'app '+(currentTab==='settings'?'settings-bg':'')+(reduced?' reduced':'')+(state.settings?.effectsQuality==='LOW'?' effects-low':'')} data-startup={startup.stage}>
- <div className="lobby-video-layer" aria-hidden="true"><LobbyVideoBackground revealed={startup.stage==='revealing'||startup.revealed} cinematic={startup.cinematicStarted} reducedMotion={reduced||state.settings?.effectsQuality==='LOW'} enabled={state.settings?.videoEnabled!==false} paused={state.windowActive===false||currentTab==='settings'} onReady={()=>dispatchStartup({type:'video-ready'})} onRevealComplete={()=>dispatchStartup({type:'reveal-complete'})} onCinematicComplete={()=>dispatchStartup({type:'cinematic-complete'})}/></div>
+ <div className="lobby-video-layer" aria-hidden="true"><LobbyVideoBackground revealed={startup.stage==='revealing'||startup.revealed} cinematic={startup.cinematicStarted} reducedMotion={reduced} enabled={state.settings?.videoEnabled!==false} paused={state.windowActive===false} onReady={()=>dispatchStartup({type:'video-ready'})} onRevealComplete={()=>dispatchStartup({type:'reveal-complete'})} onCinematicComplete={()=>dispatchStartup({type:'cinematic-complete'})}/></div>
  {currentTab==='settings'?<div className="settings-surface" inert={!lobbyInteractive} aria-hidden={!lobbyInteractive}>{nativeNotice}<SettingsScreen state={state} pending={pending} preview={isPreview} controller={settingsController} submit={submitSettings} resolveFullscreen={resolveFullscreen} refreshing={refreshingSettings} onClose={()=>go('play')}/></div>:<div className={'lobby-surface'+(showContent?' is-visible':'')} inert={!lobbyInteractive} aria-hidden={!lobbyInteractive}>
  <header><img src={logo} alt="Luminants"/><nav aria-label="Разделы">{nav.map(([id,label,Icon])=><button key={id} aria-current={currentTab===id?'page':undefined} className={currentTab===id?'selected':''} onClick={()=>go(id)}><Icon size={17}/>{label}</button>)}</nav><div className="header-actions"><span className="connection">{isPreview?'PREVIEW':state.phase==='ready'&&state.backendAvailable?'Подключено':state.connection??'Подключение'}</span><button aria-label="Выйти" title="Выйти" onClick={()=>void send({type:'exit'})}><LogOut size={20}/></button></div></header>{nativeNotice}
 
@@ -177,7 +168,7 @@ function App(){
  </ConfirmDialog>
  <LoadingOverlay active={loadingActive} fullscreen title={loadingTitle} description={loadingDescription} playing={!reduced} timeMs={undefined} style={undefined}
   onEnterComplete={()=>dispatchStartup({type:'loading-enter-complete'})} onExitComplete={()=>dispatchStartup({type:'loading-exit-complete'})}/>
- {(authBlocked||initialIpcFailed)?<div className="overlay" role="alertdialog" aria-modal="true" aria-labelledby="auth-error-title"><div><img src={logo} alt="Luminants" className="auth-brand"/><h2 id="auth-error-title">{initialIpcFailed?"Нативный интерфейс недоступен":"Ошибка авторизации"}</h2><p role="alert">{initialIpcFailed?nativeError:authMessage}</p><button disabled={pending} onClick={()=>initialIpcFailed?window.location.reload():void send({type:'retry'})}>Повторить</button><button disabled={pending} onClick={()=>void send({type:'openLauncher'})}>Открыть Launcher</button><button disabled={pending} onClick={()=>void send({type:'exit'})}>Выйти</button></div></div>:null}
+ {(authBlocked||initialIpcFailed||(startup.stage==='error'&&!startup.hasShownLobby))?<div className="overlay" role="alertdialog" aria-modal="true" aria-labelledby="auth-error-title"><div><img src={logo} alt="Luminants" className="auth-brand"/><h2 id="auth-error-title">{initialIpcFailed?'Нативный интерфейс недоступен':authBlocked?'Ошибка авторизации':'Нет соединения с платформой'}</h2><p role="alert">{initialIpcFailed?nativeError:authMessage}</p><button disabled={pending} onClick={()=>initialIpcFailed?window.location.reload():void send({type:'retry'})}>Повторить</button><button disabled={pending} onClick={()=>void send({type:'openLauncher'})}>Открыть Launcher</button><button disabled={pending} onClick={()=>void send({type:'exit'})}>Выйти</button></div></div>:null}
  </div>
 }
 createRoot(document.getElementById('root')!).render(<App/>);

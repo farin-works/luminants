@@ -357,13 +357,6 @@ final class LobbyRuntime implements AutoCloseable {
                     synchronized (lock) { updateVersion++; }
                     return CompletableFuture.completedFuture(true);
                 }
-                case "setTab" -> {
-                    String tab = jsonString(request, "tab");
-                    if (!Set.of("PLAY", "PROFILE", "LEADERBOARD", "SETTINGS", "HISTORY").contains(tab)) return CompletableFuture.completedFuture(false);
-                    settings.setTab(tab);
-                    synchronized (lock) { updateVersion++; }
-                    return CompletableFuture.completedFuture(true);
-                }
                 case "refresh" -> {
                     if (verified) refreshPublicData();
                     return CompletableFuture.completedFuture(true);
@@ -457,7 +450,6 @@ final class LobbyRuntime implements AutoCloseable {
             output.add("currentRating", selectedRating);
         }
         output.addProperty("selectedMode", settings.mode());
-        output.addProperty("selectedTab", settings.tab());
         output.add("settings", settings.asJson());
         output.add("nativeOptions", nativeOptions.snapshot());
         return output;

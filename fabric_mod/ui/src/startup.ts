@@ -50,14 +50,14 @@ export function transitionStartup(state:StartupState,event:StartupEvent):Startup
    if(connection===state.connection)return state;
    // Finish the initial background reveal even when the network fails first.
    if(state.stage==='await-video'||state.stage==='revealing')return {...state,connection};
-   if(connection==='error')return {...state,connection,stage:'error',loaderEntered:false,minimumAuthorizationElapsed:state.hasShownLobby};
+   if(connection==='error')return {...state,connection,stage:'error',loaderEntered:false,minimumAuthorizationElapsed:state.hasShownLobby,cinematicStarted:state.hasShownLobby&&state.cinematicStarted};
    if(connection==='reconnecting'){
-    if(!state.hasShownLobby)return {...state,connection,stage:'loading'};
+    if(!state.hasShownLobby)return {...state,connection,stage:'loading',cinematicStarted:false};
     return {...state,connection,stage:'reconnecting',loaderEntered:state.stage==='loading'||state.stage==='reconnecting'?state.loaderEntered:false};
    }
    if(connection==='waiting') {
     if(state.hasShownLobby)return {...state,connection,stage:'reconnecting',loaderEntered:false};
-    return {...state,connection,stage:state.revealed?'loading':state.videoReady?'revealing':'await-video',loaderEntered:false};
+    return {...state,connection,stage:state.revealed?'loading':state.videoReady?'revealing':'await-video',loaderEntered:false,cinematicStarted:false};
    }
    if(state.hasShownLobby)return {...state,connection,stage:state.stage==='reconnecting'?(state.loaderEntered?'leaving-loading':'reconnecting'):'ready'};
    if(state.stage==='reconnecting' || state.stage==='error'){
@@ -80,7 +80,8 @@ export function transitionStartup(state:StartupState,event:StartupEvent):Startup
    return {...state,minimumAuthorizationElapsed:true,stage:state.connection==='ready'?'leaving-loading':state.stage};
   case 'loading-exit-complete':
    if(state.stage!=='leaving-loading'||state.connection!=='ready')return state;
-   return state.cinematicStarted?{...state,stage:'ready',hasShownLobby:true}:{...state,stage:'cinematic',cinematicStarted:true,hasShownLobby:true};
+   if(state.hasShownLobby)return {...state,stage:'ready'};
+   return {...state,stage:'cinematic',cinematicStarted:true};
   case 'cinematic-complete':
    if(state.stage!=='cinematic'||state.connection!=='ready')return state;
    return {...state,stage:'ready',hasShownLobby:true};

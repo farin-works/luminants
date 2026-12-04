@@ -29,7 +29,7 @@ final class NativeUiBridge implements AutoCloseable {
     private static final int MAX_QUERY_LENGTH = 16 * 1024;
     private static final int MAX_PENDING = 64;
     private static final Set<String> COMMANDS = Set.of(
-            "state.get", "performance.get", "settings.get", "settings.apply", "settings.saveTab",
+            "state.get", "performance.get", "settings.get", "settings.apply",
             "settings.confirmFullscreen", "settings.revertFullscreen",
             "lobby.setMode", "lobby.setLeaderboardPage", "profile.setCountry",
             "profile.refresh", "backend.retry", "game.exit", "launcher.open"
@@ -235,10 +235,6 @@ final class NativeUiBridge implements AutoCloseable {
                 boolean ok = id != null && runtime.finishFullscreenConfirmation(id, "settings.confirmFullscreen".equals(command));
                 return CompletableFuture.completedFuture(ok ? success(snapshot())
                         : error("STALE_FULLSCREEN_CONFIRMATION", "Режим экрана уже изменился или истекло время подтверждения."));
-            }
-            case "settings.saveTab" -> {
-                action.addProperty("type", "setTab");
-                if (args.has("tab")) action.add("tab", args.get("tab").deepCopy());
             }
             case "lobby.setMode" -> {
                 action.addProperty("type", "setMode");

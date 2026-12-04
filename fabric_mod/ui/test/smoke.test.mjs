@@ -75,14 +75,15 @@ test('READY without verified profile leaves the lobby inaccessible',async()=>{
  assert.match(html,/class="lobby-surface" inert="" aria-hidden="true"/);
 });
 
-test('backend outage keeps local settings available without an auth bypass',async()=>{
+test('initial backend outage cannot expose tabs before authentication',async()=>{
  const offline={...ready,phase:'ERROR',connection:'ERROR',authenticated:false,backendAvailable:false,
   error:{code:'BACKEND_UNAVAILABLE',message:'Platform temporarily offline'}};
  const html=await render(offline,`setTimeout(()=>{
   document.querySelector('header nav button:last-child')?.click();
  },1200);`);
- assert.match(html,/Настройки сохранены|Параметры Minecraft и интерфейса Luminants/);
- assert.match(html,/Платформа временно недоступна/);
+ assert.doesNotMatch(html,/class="settings-surface"/);
+ assert.match(html,/class="lobby-surface" inert="" aria-hidden="true"/);
+ assert.match(html,/Нет соединения с платформой/);
  assert.doesNotMatch(html,/Ошибка авторизации/);
 });
 
@@ -93,12 +94,26 @@ test('a missing native callback reports a bounded IPC timeout',async()=>{
  assert.doesNotMatch(html,/data-startup="ready"/);
 });
 
-test('settings navigation survives a failed native tab persistence request',async()=>{
- const html=await render(ready,`setTimeout(()=>{
-  document.querySelector('header nav button:last-child')?.click();
- },1200);`,true,'settings.saveTab');
+test('new session ignores legacy persisted SETTINGS tab',async()=>{
+ const html=await render({...ready,selectedTab:'SETTINGS'});
+ assert.match(html,/class="lobby-surface is-visible"/);
+ assert.match(html,/aria-current="page" class="selected"[^>]*>.*?Играть/s);
+ assert.doesNotMatch(html,/class="settings-surface"/);
+});
+
+test('new session ignores legacy persisted PROFILE tab',async()=>{
+ const html=await render({...ready,selectedTab:'PROFILE'});
+ assert.match(html,/class="lobby-surface is-visible"/);
+ assert.doesNotMatch(html,/class="detail"/);
+});
+
+test('navigation changes only the current lobby session',async()=>{
+ const html=await render(ready,`setTimeout(function navigateWhenReady(){
+  if(document.querySelector('.lobby-surface.is-visible'))document.querySelector('header nav button:last-child')?.click();
+  else setTimeout(navigateWhenReady,100);
+ },100);`);
  assert.match(html,/Параметры Minecraft и интерфейса Luminants/);
- assert.match(html,/Нативное действие временно недоступно/);
+ assert.doesNotMatch(html,/Нативное действие временно недоступно/);
  assert.doesNotMatch(html,/id="auth-error-title"/);
 });
 

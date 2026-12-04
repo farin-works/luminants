@@ -14,12 +14,10 @@ import java.util.Set;
 /** Local presentation preferences only. Never persists a game or backend session. */
 final class LobbySettings {
     static final Set<String> MODES = Set.of("vanilla_end_game", "sumo", "boxing", "uhc", "pot_nodebuff");
-    private static final Set<String> TABS = Set.of("PLAY", "PROFILE", "LEADERBOARD", "SETTINGS", "HISTORY");
     private final Path file;
     private final Gson gson = new Gson();
 
     private String selectedMode = "vanilla_end_game";
-    private String selectedTab = "PLAY";
     private double musicVolume = 0.55;
     private double uiVolume = 0.7;
     private boolean musicEnabled = true;
@@ -35,7 +33,6 @@ final class LobbySettings {
             if (!Files.isRegularFile(file) || Files.size(file) > 8192) return;
             JsonObject json = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
             selectedMode = validMode(readString(json, "selectedMode", selectedMode));
-            selectedTab = validTab(readString(json, "selectedTab", selectedTab));
             musicVolume = clamp(readDouble(json, "musicVolume", musicVolume));
             uiVolume = clamp(readDouble(json, "uiVolume", uiVolume));
             musicEnabled = readBoolean(json, "musicEnabled", musicEnabled);
@@ -51,7 +48,6 @@ final class LobbySettings {
     }
 
     synchronized String mode() { return selectedMode; }
-    synchronized String tab() { return selectedTab; }
     synchronized float lobbyMusicVolume() { return musicEnabled ? (float) musicVolume : 0.0F; }
     synchronized int lobbyFrameRate() { return lobbyFrameRate; }
 
@@ -61,11 +57,6 @@ final class LobbySettings {
         save();
     }
 
-    synchronized void setTab(String tab) {
-        if (!TABS.contains(tab)) return;
-        selectedTab = tab;
-        save();
-    }
 
     synchronized boolean set(String key, JsonObject body) {
         if (!body.has("value") || body.get("value").isJsonNull()) return false;
@@ -134,7 +125,6 @@ final class LobbySettings {
     synchronized JsonObject asJson() {
         JsonObject json = new JsonObject();
         json.addProperty("selectedMode", selectedMode);
-        json.addProperty("selectedTab", selectedTab);
         json.addProperty("musicVolume", musicVolume);
         json.addProperty("uiVolume", uiVolume);
         json.addProperty("musicEnabled", musicEnabled);
@@ -179,7 +169,6 @@ final class LobbySettings {
     }
 
     private static String validMode(String mode) { return MODES.contains(mode) ? mode : "vanilla_end_game"; }
-    private static String validTab(String tab) { return TABS.contains(tab) ? tab : "PLAY"; }
     private static String validQuality(String quality) { return Set.of("LOW", "MEDIUM", "HIGH").contains(quality) ? quality : "MEDIUM"; }
     private static boolean validFrameRate(int value) { return Set.of(30, 45, 60, 90, 120).contains(value); }
 }

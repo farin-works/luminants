@@ -20,7 +20,7 @@ export class NativeBridgeError extends Error {
  constructor(public readonly code:string,message:string){super(message);this.name='NativeBridgeError';}
 }
 type Command=
- |'state.get'|'performance.get'|'settings.get'|'settings.apply'|'settings.saveTab'|'settings.confirmFullscreen'|'settings.revertFullscreen'
+ |'state.get'|'performance.get'|'settings.get'|'settings.apply'|'settings.confirmFullscreen'|'settings.revertFullscreen'
  |'lobby.setMode'|'lobby.setLeaderboardPage'|'profile.setCountry'|'profile.refresh'
  |'backend.retry'|'game.exit'|'launcher.open';
 interface QueryRequest {request:string;persistent?:boolean;onSuccess:(result:string)=>void;onFailure:(code:number,message:string)=>void}
@@ -86,7 +86,7 @@ export function decodeState(raw:Record<string,unknown>):RawState {
  const phase=String(raw.phase).toUpperCase();
  const connection=String(raw.connection??'').toUpperCase();
  const normalized:Phase=phase==='ERROR'?'error':connection==='RECONNECTING'||phase==='RECONNECTING'?'reconnecting':phase==='READY'?'ready':/ELYBY|IDENTITY|VERIFY/.test(phase)?'verifying':'connecting';
- return {...raw,phase:normalized,nativePhase:phase,selectedTab:typeof raw.selectedTab==='string'?raw.selectedTab.toLowerCase():undefined} as RawState;
+ return {...raw,phase:normalized,nativePhase:phase,selectedTab:undefined} as RawState;
 }
 
 function stateResult(promise:Promise<RawState>):Promise<RawState>{
@@ -103,8 +103,7 @@ export const native={
   get:()=>stateResult(invoke<RawState>('settings.get')),
   apply:(native:Record<string,SettingValue>,lobby:Record<string,SettingValue>,expectedRevision?:number)=>stateResult(invoke<RawState>('settings.apply',{native,lobby,...(expectedRevision===undefined?{}:{expectedRevision})})),
   confirmFullscreen:(id:number)=>stateResult(invoke<RawState>('settings.confirmFullscreen',{id})),
-  revertFullscreen:(id:number)=>stateResult(invoke<RawState>('settings.revertFullscreen',{id})),
-  saveTab:(tab:Tab)=>stateResult(invoke<RawState>('settings.saveTab',{tab:tab.toUpperCase()}))
+  revertFullscreen:(id:number)=>stateResult(invoke<RawState>('settings.revertFullscreen',{id}))
  },
  profile:{
   refresh:()=>stateResult(invoke<RawState>('profile.refresh')),

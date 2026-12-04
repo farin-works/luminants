@@ -16,7 +16,6 @@ class LobbySettingsTest {
         LobbySettings settings = new LobbySettings(file);
         assertEquals("vanilla_end_game", settings.mode());
         settings.setMode("sumo");
-        settings.setTab("PROFILE");
         settings.setMode("unauthorized");
         JsonObject body = new JsonObject();
         body.addProperty("value", 0.42);
@@ -28,7 +27,7 @@ class LobbySettingsTest {
 
         LobbySettings restored = new LobbySettings(file);
         assertEquals("sumo", restored.mode());
-        assertEquals("PROFILE", restored.tab());
+        assertFalse(restored.asJson().has("selectedTab"));
         assertEquals(0.42, restored.asJson().get("musicVolume").getAsDouble(), 0.001);
         assertTrue(restored.asJson().get("reducedMotion").getAsBoolean());
     }
@@ -38,7 +37,7 @@ class LobbySettingsTest {
         java.nio.file.Files.createDirectories(file.getParent());
         java.nio.file.Files.writeString(file, "{invalid");
         LobbySettings settings = new LobbySettings(file);
-        assertEquals("PLAY", settings.tab());
+        assertFalse(settings.asJson().has("selectedTab"));
         JsonObject body = new JsonObject();
         body.addProperty("value", 12);
         assertTrue(settings.set("musicVolume", body));
@@ -46,6 +45,18 @@ class LobbySettingsTest {
         body.addProperty("value", -5);
         assertTrue(settings.set("uiVolume", body));
         assertEquals(0, settings.asJson().get("uiVolume").getAsDouble());
+    }
+
+    @Test void legacySelectedTabIsIgnoredButOtherPreferencesSurvive() throws Exception {
+        Path file = folder.resolve("config/luminants-ui.json");
+        java.nio.file.Files.createDirectories(file.getParent());
+        java.nio.file.Files.writeString(file, "{\"selectedTab\":\"SETTINGS\",\"selectedMode\":\"sumo\",\"videoEnabled\":false}");
+        LobbySettings settings = new LobbySettings(file);
+        assertEquals("sumo", settings.mode());
+        assertFalse(settings.asJson().has("selectedTab"));
+        assertFalse(settings.asJson().get("videoEnabled").getAsBoolean());
+        settings.setMode("boxing");
+        assertFalse(java.nio.file.Files.readString(file).contains("selectedTab"));
     }
 
     @Test void batchRejectsUnknownAndOutOfRangeLobbySettingsBeforeSaving() {

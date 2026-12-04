@@ -33,7 +33,7 @@ test('video reveals first; loader awaits both its enter event and verified auth'
  assert.equal(state.stage,'leaving-loading');
  state=step(state,'loading-exit-complete');
  assert.equal(state.stage,'cinematic');
- assert.equal(state.hasShownLobby,true);
+ assert.equal(state.hasShownLobby,false,'cinematic must finish before showing lobby');
  state=step(state,'cinematic-complete');
  assert.equal(state.stage,'ready');
  assert.equal(state.hasShownLobby,true);
@@ -71,7 +71,7 @@ test('error stops startup and stale animation callbacks cannot unlock a session'
  assert.equal(state.stage,'loading');
 });
 
-test('a disconnect during zoom keeps the existing scene and skips replay',()=>{
+test('a disconnect during zoom keeps lobby hidden until authorization and zoom finish',()=>{
  let state=step(step(initialStartup(),'video-ready'),'reveal-complete');
  state=step(state,'loading-enter-complete');
  state=transitionStartup(state,{type:'connection',status:'ready'});
@@ -80,11 +80,15 @@ test('a disconnect during zoom keeps the existing scene and skips replay',()=>{
  assert.equal(state.stage,'cinematic');
  assert.equal(state.cinematicStarted,true);
  state=transitionStartup(state,{type:'connection',status:'reconnecting'});
- assert.equal(state.stage,'reconnecting');
- assert.equal(state.hasShownLobby,true);
+ assert.equal(state.stage,'loading');
+ assert.equal(state.hasShownLobby,false,'a pending zoom does not mark startup complete');
+ assert.equal(state.cinematicStarted,false);
  state=step(state,'loading-enter-complete');
  state=transitionStartup(state,{type:'connection',status:'ready'});
  state=step(state,'loading-exit-complete');
- assert.equal(state.stage,'ready');
+ assert.equal(state.stage,'cinematic');
  assert.equal(state.cinematicStarted,true);
+ assert.equal(state.hasShownLobby,false);
+ state=step(state,'cinematic-complete');
+ assert.equal(state.stage,'ready');
 });
