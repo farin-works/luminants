@@ -6,6 +6,8 @@ skills-lock.json
 **/.git
 **/.env
 **/.env.*
+**/*.pem
+**/*.key
 **/node_modules
 **/*.log
 **/*_test.go
