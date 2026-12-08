@@ -47,7 +47,7 @@ DATABASE_URL='postgres://luminants:local-development-only@127.0.0.1:5432/luminan
 
 MATCH_QUEUE_TTL (по умолчанию 5m) задаёт срок жизни записи в очереди; MATCH_REMATCH_COOLDOWN (60s) запрещает повторную встречу той же пары в том же режиме и регионе после завершённого матча. Значение 0s отключает cooldown.
 
-SERVER_API_KEY — bootstrap-секрет оператора длиной не менее 32 байт. Без него регистрация серверов отключена. В production обязательны этот ключ и HTTPS для Ely.by. Для внешнего доступа требуется TLS-прокси и ограничение /internal, /metrics доверенной сетью; HTTP Compose предназначен для локальной разработки.
+SERVER_API_KEY — bootstrap-секрет оператора длиной не менее 32 байт. Без него регистрация серверов отключена. В production обязательны этот ключ, HTTPS для Ely.by и проверяемый TLS к PostgreSQL/Redis. См. [security requirements](docs/security.md). Для внешнего доступа требуется TLS-прокси и ограничение /internal, /metrics доверенной сетью; HTTP Compose предназначен для локальной разработки.
 
 ## Метрики
 
@@ -75,3 +75,7 @@ go test -count=1 -v ./tests/integration -run '^TestLiveElyHasJoined$'
 ```
 
 Опционально ELYBY_LIVE_HASJOINED_URL задаёт полный URL hasJoined. Для подтверждения реального провайдера оставьте его незаданным. Access token не передаётся тесту или бэкенду. Без трёх обязательных переменных тест пропускается. Этот тест проверяет hasJoined после внешнего join, а не весь Fabric login flow; успешный реальный прогон пока не подтверждён.
+
+## Security
+
+[Модель угроз и инвентаризация API](docs/threat-model.md), [требования и локальные проверки](docs/security.md), [политика раскрытия](../SECURITY.md).

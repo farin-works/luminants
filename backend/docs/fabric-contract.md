@@ -1,6 +1,6 @@
 # Fabric client contract (v1)
 
-HTTP API: see [OpenAPI](../api/openapi.yaml). WebSocket: `ws://127.0.0.1:8080/v1/realtime` locally; use WSS in deployment. Send text JSON, maximum message size 16 KiB. Connection limit defaults to 2000. No WebSocket compression. At most 180 incoming messages per connection per one-minute window; the next message triggers RATE_LIMITED and closes the connection. Respond to control ping frames (server sends every 20s, timeout 8s).
+HTTP API: see [OpenAPI](../api/openapi.yaml). WebSocket: `ws://127.0.0.1:8080/v1/realtime` locally; use WSS in deployment. Send text JSON, maximum message size 16 KiB. Connection limits default to 2000 global and 32 per source. Unauthenticated sockets expire after 60 seconds. No WebSocket compression. At most 180 incoming messages per connection per one-minute window; the next message triggers RATE_LIMITED and closes the connection. Respond to control ping frames (server sends every 20s, timeout 8s).
 
 Client envelope: v=1, type (1–64 characters), requestId (optional, max 128 characters; recommended unique per request), data. Server sends v, type, eventId (UUID), timestamp (UTC), data, and echoes requestId on correlated responses. Unsolicited snapshots and lifecycle events omit requestId. requestId is a correlation field, not an idempotency key.
 
@@ -20,13 +20,13 @@ Use Ely.by's session/join with the client's own accessToken, selectedProfile and
 {"v":1,"type":"auth.verify","requestId":"a2","data":{"challengeId":"1234567890123456789012345678901234567890"}}
 ```
 
-auth.authenticated data contains player {id,nickname,country_code,account_status,last_seen_at}, session {token,player_id,expires_at}, and ely_uuid (the UUID actually verified through Ely.by hasJoined). The launcher UUID must be compared with ely_uuid, never with the internal Luminants player.id, which identifies a separate database row. This response intentionally uses snake_case fields. Followed by session.snapshot. Failed verification consumes the challenge: start again. Challenge requests are limited to five per connection and five per case-insensitive username per 60-second Redis window across connections. Exceeding either challenge limit yields REQUEST_FAILED. Live provider acceptance remains unverified; see [Ely.by gate](elyby-verification.md) and the opt-in TestLiveElyHasJoined procedure in [README](../README.md).
+auth.authenticated data contains player {id,nickname,country_code,account_status,last_seen_at}, session {token,player_id,expires_at,proof_expires_at}, and ely_uuid (the UUID actually verified through Ely.by hasJoined). The launcher UUID must be compared with ely_uuid, never with the internal Luminants player.id, which identifies a separate database row. This response intentionally uses snake_case fields. Followed by session.snapshot. Failed verification consumes the challenge: start again. A challenge can only be verified on the socket that issued it. Authentication is a one-time transition per socket; reconnect to switch session. Authentication operations are limited to ten per connection and sixty per source IP per 60-second Redis window. Exceeding a limit yields REQUEST_FAILED. Live provider acceptance remains unverified; see [Ely.by gate](elyby-verification.md) and the opt-in TestLiveElyHasJoined procedure in [README](../README.md).
 
 For reconnect:
 ```json
 {"v":1,"type":"auth.resume","requestId":"a3","data":{"token":"<opaque backend token>"}}
 ```
-auth.resumed data is {playerId}; followed by snapshot. Refresh using POST /v1/sessions/refresh with Authorization: Bearer token; replace the token with the returned one and reconnect/resume. Revoke via POST /v1/sessions/revoke. Never send Ely.by credentials to the backend.
+auth.resumed data is {playerId}; followed by snapshot. Refresh using POST /v1/sessions/refresh with Authorization: Bearer token; replace the token with the returned one and reconnect/resume. Revoke via POST /v1/sessions/revoke. Refresh cannot extend the external proof deadline; after proof expiry perform a fresh auth.challenge/auth.verify on a new connection. Never send Ely.by credentials to the backend.
 
 ## Commands
 
@@ -42,7 +42,7 @@ auth.resumed data is {playerId}; followed by snapshot. Refresh using POST /v1/se
 | match.accept | matchId | session.snapshot |
 | match.decline | matchId | session.snapshot |
 
-Queue and match commands require authenticated connection. Protected commands revalidate the current session; the heartbeat also revalidates every 20 seconds and closes an invalid session with error code SESSION_EXPIRED. Authenticated presence is written on auth/resume and renewed every 20 seconds with a 45-second Redis TTL; a disconnect removes the key only if its value still matches this connection. Presence is not an exclusive-login guarantee or public online-status API. No client command can start or finish a rated match.
+Queue and match commands require authenticated connection. Protected commands revalidate the current session; the heartbeat and event stream also revalidate (event polling approximately every two seconds) and closes an invalid session with error code SESSION_EXPIRED. Authenticated presence is written on auth/resume and renewed every 20 seconds with a 45-second Redis TTL; a disconnect removes the key only if its value still matches this connection. Presence is not an exclusive-login guarantee or public online-status API. No client command can start or finish a rated match.
 
 ```json
 {"v":1,"type":"queue.join","requestId":"q1","data":{"modeId":"sumo","region":"local"}}
