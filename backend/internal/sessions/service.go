@@ -46,13 +46,53 @@ func valid(token string) bool {
 	b, e := base64.RawURLEncoding.Strict().DecodeString(token)
 	return e == nil && len(b) == 32
 }
+
+func rollback(ctx context.Context, tx pgx.Tx) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_ = tx.Rollback(cleanupCtx)
+}
+
+// Sanctions take the player FOR UPDATE before revoking sessions. Session
+// creation and rotation must take its player lock first, then re-evaluate
+// eligibility in a new READ COMMITTED statement. Reading authorization and
+// taking the foreign-key lock in the same INSERT can use a stale snapshot.
+func lockPlayer(ctx context.Context, tx pgx.Tx, player uuid.UUID) error {
+	var locked uuid.UUID
+	err := tx.QueryRow(ctx, "SELECT id FROM players WHERE id=$1 FOR SHARE", player).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	return err
+}
+
+// Lock the player without first taking a session-row lock. That order also
+// prevents a refresh/reproof deadlock against sanctions: player -> sessions.
+func lockSessionPlayer(ctx context.Context, tx pgx.Tx, tokenHash []byte) error {
+	var player uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT p.id FROM auth_sessions a
+		JOIN players p ON p.id=a.player_id WHERE a.token_hash=$1 FOR SHARE OF p`, tokenHash).Scan(&player)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	return err
+}
+
 func (s *Service) Issue(ctx context.Context, id uuid.UUID) (Session, error) {
 	token, h, err := generate()
 	if err != nil {
 		return Session{}, err
 	}
 	v := Session{Token: token, PlayerID: id}
-	err = s.db.QueryRow(ctx, `INSERT INTO auth_sessions(player_id,token_hash,expires_at,proof_expires_at)
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Session{}, err
+	}
+	defer rollback(ctx, tx)
+	if err := lockPlayer(ctx, tx, id); err != nil {
+		return Session{}, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO auth_sessions(player_id,token_hash,expires_at,proof_expires_at)
 SELECT p.id,$2,least(now()+$3*interval '1 microsecond',now()+$4*interval '1 microsecond'),now()+$4*interval '1 microsecond'
 FROM players p WHERE p.id=$1 AND p.account_status='ACTIVE'
 AND NOT EXISTS(SELECT 1 FROM player_sanctions s WHERE s.player_id=p.id AND s.revoked_at IS NULL AND s.start_at<=now() AND (s.end_at IS NULL OR s.end_at>now()))
@@ -61,6 +101,9 @@ RETURNING expires_at,proof_expires_at`, id, h, s.ttl.Microseconds(), s.proofTTL.
 		return Session{}, ErrUnauthorized
 	}
 	if err != nil {
+		return Session{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Session{}, err
 	}
 	return v, nil
@@ -98,7 +141,15 @@ func (s *Service) Refresh(ctx context.Context, token string) (Session, error) {
 		return Session{}, err
 	}
 	v := Session{Token: next}
-	err = s.db.QueryRow(ctx, `WITH revoked AS (
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Session{}, err
+	}
+	defer rollback(ctx, tx)
+	if err := lockSessionPlayer(ctx, tx, digest(token)); err != nil {
+		return Session{}, err
+	}
+	err = tx.QueryRow(ctx, `WITH revoked AS (
 UPDATE auth_sessions AS a SET revoked_at=now() FROM players p
 WHERE a.player_id=p.id AND p.account_status='ACTIVE' AND a.token_hash=$1 AND a.revoked_at IS NULL
 AND a.expires_at>now() AND a.proof_expires_at>now()
@@ -111,6 +162,9 @@ RETURNING player_id,expires_at,proof_expires_at`, digest(token), h, s.ttl.Micros
 		return Session{}, ErrUnauthorized
 	}
 	if err != nil {
+		return Session{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Session{}, err
 	}
 	return v, nil
@@ -127,7 +181,15 @@ func (s *Service) Reproof(ctx context.Context, token string, elyUUID uuid.UUID) 
 		return Session{}, err
 	}
 	v := Session{Token: next}
-	err = s.db.QueryRow(ctx, `WITH revoked AS (
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Session{}, err
+	}
+	defer rollback(ctx, tx)
+	if err := lockSessionPlayer(ctx, tx, digest(token)); err != nil {
+		return Session{}, err
+	}
+	err = tx.QueryRow(ctx, `WITH revoked AS (
 UPDATE auth_sessions AS a SET revoked_at=now() FROM players p
 WHERE a.player_id=p.id AND p.account_status='ACTIVE' AND a.token_hash=$1 AND a.revoked_at IS NULL
 AND a.expires_at>now() AND a.proof_expires_at>now()
@@ -141,6 +203,9 @@ RETURNING player_id,expires_at,proof_expires_at`, digest(token), elyUUID.String(
 		return Session{}, ErrUnauthorized
 	}
 	if err != nil {
+		return Session{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Session{}, err
 	}
 	return v, nil
