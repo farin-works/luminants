@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+# Literal, published examples in the vendored Go security skill and synthetic
+# test-only fixture. No file or directory is excluded from secret matching.
+[[allowlists]]
+description = "Known non-secret examples; exact strings only"
+regexTarget = "secret"
+regexes = [
+  '''^synthetic-test-key-0123456789-ABCDEFG$''',
+  '''^wJalrXUtnFEMI/K7MDENG$''',
+  '''^abc123-xyz789-secret-key$''',
+]
