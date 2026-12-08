@@ -28,7 +28,7 @@ func TestHasJoined(t *testing.T) {
 					t.Error("incorrect proof request")
 				}
 				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
+				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			t.Cleanup(server.Close)
 			profile, err := NewElyClient(server.URL, server.Client()).HasJoined(t.Context(), "Steve", "abc")

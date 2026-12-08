@@ -12,13 +12,31 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"strings"
+	"time"
 )
 
 var ErrUnauthorized = errors.New("invalid server credential")
+var ErrInvalidRevocation = errors.New("invalid server revocation request")
 
-type Service struct{ db *pgxpool.Pool }
+// Even a trusted game server can be compromised. Bound the number and size of
+// its persisted events independently of HTTP request admission limits.
+const maxEventsPerMatch = 128
+const maxEventPayloadBytes = 16 << 10
 
-func New(db *pgxpool.Pool) *Service { return &Service{db} }
+type Service struct {
+	db           *pgxpool.Pool
+	heartbeatTTL time.Duration
+}
+
+func New(db *pgxpool.Pool) *Service { return &Service{db: db, heartbeatTTL: 30 * time.Second} }
+
+// SetHeartbeatTTL must be called before concurrent requests begin, matching
+// the timeout used by the match service and offline-server maintenance sweep.
+func (s *Service) SetHeartbeatTTL(ttl time.Duration) {
+	if ttl > 0 {
+		s.heartbeatTTL = ttl
+	}
+}
 func credential() (string, error) {
 	var b [32]byte
 	if _, e := rand.Read(b[:]); e != nil {
@@ -28,7 +46,7 @@ func credential() (string, error) {
 }
 func hash(token string) []byte { h := sha256.Sum256([]byte(token)); return h[:] }
 func (s *Service) Register(ctx context.Context, region, address string, modes []string, capacity int) (uuid.UUID, string, error) {
-	if strings.TrimSpace(region) == "" || strings.TrimSpace(address) == "" || len(modes) == 0 || capacity < 1 {
+	if strings.TrimSpace(region) == "" || len(region) > 48 || strings.TrimSpace(address) == "" || len(address) > 256 || len(modes) == 0 || len(modes) > 32 || capacity < 1 || capacity > 128 {
 		return uuid.Nil, "", errors.New("invalid server configuration")
 	}
 	token, e := credential()
@@ -48,14 +66,52 @@ func (s *Service) Authenticate(ctx context.Context, token string) (uuid.UUID, er
 		return uuid.Nil, ErrUnauthorized
 	}
 	var id uuid.UUID
-	e = s.db.QueryRow(ctx, "SELECT id FROM game_servers WHERE credential_hash=$1", hash(token)).Scan(&id)
+	e = s.db.QueryRow(ctx, "SELECT id FROM game_servers WHERE credential_hash=$1 AND revoked_at IS NULL", hash(token)).Scan(&id)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return uuid.Nil, ErrUnauthorized
 	}
 	return id, e
 }
+
+// Revoke is for trusted local operator use only. It deliberately has no HTTP
+// route; operator identity and reason are required for the durable audit row.
+// It locks ONLY the server row, so match callbacks that acquire the match row
+// before the server row cannot deadlock with credential revocation.
+// Repeated calls are idempotent and do not write duplicate audit entries.
+func (s *Service) Revoke(ctx context.Context, server uuid.UUID, operator, reason string) error {
+	if server == uuid.Nil || strings.TrimSpace(operator) == "" || len(operator) > 128 || strings.TrimSpace(reason) == "" || len(reason) > 2048 {
+		return ErrInvalidRevocation
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		_ = tx.Rollback(cleanup)
+	}()
+	var revokedAt *time.Time
+	if err := tx.QueryRow(ctx, "SELECT revoked_at FROM game_servers WHERE id=$1 FOR UPDATE", server).Scan(&revokedAt); err != nil {
+		return err
+	}
+	if revokedAt != nil {
+		return tx.Commit(ctx)
+	}
+	if _, err := tx.Exec(ctx, "UPDATE game_servers SET revoked_at=clock_timestamp(),status='OFFLINE' WHERE id=$1", server); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO admin_audit_log(action,target_type,target_id,details)
+	VALUES('SERVER_CREDENTIAL_REVOKED','GAME_SERVER',$1,jsonb_build_object('operator',$2::text,'reason',$3::text))`, server.String(), operator, reason); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Service) Heartbeat(ctx context.Context, server uuid.UUID) error {
-	tag, e := s.db.Exec(ctx, "UPDATE game_servers SET last_heartbeat=now(),status=CASE WHEN status='DRAINING' THEN status ELSE 'ONLINE' END WHERE id=$1", server)
+	tag, e := s.db.Exec(ctx, "UPDATE game_servers SET last_heartbeat=now(),status=CASE WHEN status='DRAINING' THEN status ELSE 'ONLINE' END WHERE id=$1 AND revoked_at IS NULL", server)
 	if e != nil {
 		return e
 	}
@@ -66,13 +122,18 @@ func (s *Service) Heartbeat(ctx context.Context, server uuid.UUID) error {
 }
 func (s *Service) AddArena(ctx context.Context, server uuid.UUID, mode, name string) (uuid.UUID, error) {
 	var id uuid.UUID
-	e := s.db.QueryRow(ctx, "INSERT INTO arenas(server_id,mode_id,name) SELECT id,$2,$3 FROM game_servers WHERE id=$1 AND $2=ANY(supported_modes) RETURNING id", server, mode, name).Scan(&id)
+	e := s.db.QueryRow(ctx, `INSERT INTO arenas(server_id,mode_id,name)
+	SELECT g.id,$2,$3 FROM game_servers g WHERE g.id=$1 AND g.revoked_at IS NULL
+	AND $2=ANY(g.supported_modes) FOR SHARE OF g RETURNING id`, server, mode, name).Scan(&id)
 	return id, e
 }
 
 // MatchOpponent scopes the result to the assigned server and actual participants.
 func (s *Service) MatchOpponent(ctx context.Context, match, server, player uuid.UUID) pgx.Row {
-	return s.db.QueryRow(ctx, `SELECT p.player_id FROM match_participants p JOIN matches m ON m.id=p.match_id WHERE m.id=$1 AND m.game_server_id=$2 AND p.player_id<>$3 AND EXISTS(SELECT 1 FROM match_participants WHERE match_id=$1 AND player_id=$3)`, match, server, player)
+	return s.db.QueryRow(ctx, `SELECT p.player_id FROM match_participants p
+	JOIN matches m ON m.id=p.match_id JOIN game_servers g ON g.id=m.game_server_id AND g.revoked_at IS NULL
+	WHERE m.id=$1 AND m.game_server_id=$2 AND p.player_id<>$3
+	AND EXISTS(SELECT 1 FROM match_participants WHERE match_id=$1 AND player_id=$3)`, match, server, player)
 }
 
 // RecordMatchEvent validates server assignment and serializes events with match transitions.
@@ -83,11 +144,24 @@ func (s *Service) RecordMatchEvent(ctx context.Context, match, server, player, e
 	if kind != "match.player_connected" && kind != "match.round_finished" && kind != "match.player_disconnected" {
 		return matches.ErrConflict
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	payload, e := json.Marshal(map[string]any{"playerId": player, "data": data})
+	if e != nil {
+		return e
+	}
+	if len(payload) > maxEventPayloadBytes {
+		return matches.ErrConflict
+	}
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
 		return e
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer func() {
+		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 	var status string
 	var assigned *uuid.UUID
 	e = tx.QueryRow(ctx, "SELECT status,game_server_id FROM matches WHERE id=$1 FOR UPDATE", match).Scan(&status, &assigned)
@@ -95,6 +169,21 @@ func (s *Service) RecordMatchEvent(ctx context.Context, match, server, player, e
 		return e
 	}
 	if assigned == nil || *assigned != server {
+		return matches.ErrForbidden
+	}
+	// Match row is already locked; lock the assigned server next. Revoke's
+	// server-only UPDATE cannot commit across this authorization boundary.
+	var live bool
+	e = tx.QueryRow(ctx, `SELECT revoked_at IS NULL AND status IN ('ONLINE','DRAINING')
+	AND last_heartbeat>clock_timestamp()-$2*interval '1 second'
+	FROM game_servers WHERE id=$1 FOR SHARE`, server, s.heartbeatTTL.Seconds()).Scan(&live)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return matches.ErrForbidden
+	}
+	if e != nil {
+		return e
+	}
+	if !live {
 		return matches.ErrForbidden
 	}
 	if kind == "match.player_connected" && player == uuid.Nil {
@@ -109,10 +198,6 @@ func (s *Service) RecordMatchEvent(ctx context.Context, match, server, player, e
 		if !ok {
 			return matches.ErrForbidden
 		}
-	}
-	payload, e := json.Marshal(map[string]any{"playerId": player, "data": data})
-	if e != nil {
-		return e
 	}
 	var same bool
 	e = tx.QueryRow(ctx, "SELECT match_id=$2 AND event_type=$3 AND payload=$4::jsonb FROM match_events WHERE id=$1", eventID, match, kind, payload).Scan(&same)
@@ -130,6 +215,15 @@ func (s *Service) RecordMatchEvent(ctx context.Context, match, server, player, e
 			return matches.ErrConflict
 		}
 	} else if status != "PLAYING" {
+		return matches.ErrConflict
+	}
+	var emitted int
+	e = tx.QueryRow(ctx, `SELECT count(*) FROM match_events WHERE match_id=$1
+AND event_type IN ('match.player_connected','match.round_finished','match.player_disconnected')`, match).Scan(&emitted)
+	if e != nil {
+		return e
+	}
+	if emitted >= maxEventsPerMatch {
 		return matches.ErrConflict
 	}
 	tag, e := tx.Exec(ctx, "INSERT INTO match_events(id,match_id,event_type,payload) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING", eventID, match, kind, payload)
@@ -168,6 +262,7 @@ func (s *Service) Assignments(ctx context.Context, server uuid.UUID) ([]Assignme
  JOIN arenas a ON a.id=r.arena_id AND a.server_id=m.game_server_id
  JOIN match_participants mp ON mp.match_id=m.id
  JOIN players p ON p.id=mp.player_id
+	 JOIN game_servers gs ON gs.id=m.game_server_id AND gs.revoked_at IS NULL
  LEFT JOIN LATERAL (SELECT provider_user_id FROM auth_identities WHERE player_id=p.id AND provider='ely.by' ORDER BY created_at,id LIMIT 1) i ON true
  WHERE m.game_server_id=$1 AND m.status IN ('AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING')
  ORDER BY m.created_at,m.id,p.id`, server)

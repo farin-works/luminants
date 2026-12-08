@@ -21,6 +21,7 @@ import (
 	"github.com/farin-works/luminants/backend/internal/gameservers"
 	"github.com/farin-works/luminants/backend/internal/matches"
 	"github.com/farin-works/luminants/backend/internal/matchmaking"
+	"github.com/farin-works/luminants/backend/internal/netpolicy"
 	"github.com/farin-works/luminants/backend/internal/persistence"
 	"github.com/farin-works/luminants/backend/internal/players"
 	"github.com/farin-works/luminants/backend/internal/realtime"
@@ -67,7 +68,7 @@ func run() error {
 	}
 	defer store.Close()
 	playersService := players.NewService(store.DB)
-	sessionsService := sessions.NewService(store.DB, cfg.SessionTTL)
+	sessionsService := sessions.NewService(store.DB, cfg.SessionTTL, cfg.SessionProofTTL)
 	elyClient := auth.NewElyClient(strings.TrimRight(cfg.ElyBySessionURL, "/")+"/session/hasJoined", nil)
 	authService := auth.NewService(store.Redis, playersService, sessionsService, elyClient, cfg.ChallengeTTL)
 	matchService := matches.New(store.DB)
@@ -79,18 +80,26 @@ func run() error {
 	queueService.SetQueueTTL(cfg.QueueTTL)
 	queueService.SetRematchCooldown(cfg.RematchCooldown)
 	serverService := gameservers.New(store.DB)
-	permitService := connectpermits.New(store.DB, store.Redis, cfg.MatchJoinTimeout)
+	serverService.SetHeartbeatTTL(cfg.ServerHeartbeatTTL)
+	permitService := connectpermits.New(store.DB, store.Redis, cfg.MatchJoinTimeout, cfg.ServerHeartbeatTTL)
 	handler := transport.New(store, cfg, sessionsService, logger)
 	handler.Permits = permitService
 	gateway := realtime.New(authService, sessionsService, queueService, matchService, store.DB, logger)
 	gateway.Presence = store.Redis
+	gateway.ClientIP = func(r *http.Request) string { return netpolicy.ClientIP(r, cfg.TrustedProxyCIDRs) }
 	handler.Realtime = gateway
 	handler.Internal = (&transport.GameAPI{Servers: serverService, Matches: matchService, Config: cfg, Permits: permitService}).Routes()
-	go runMaintenance(ctx, store, cfg, queueService, matchService, logger)
+	maintenanceCtx, maintenanceCancel := context.WithCancel(ctx)
+	maintenanceDone := make(chan struct{})
+	go func() {
+		defer close(maintenanceDone)
+		runMaintenance(maintenanceCtx, store, cfg, queueService, matchService, logger)
+	}()
+	defer func() { maintenanceCancel(); <-maintenanceDone; gateway.Close() }()
 	server := &http.Server{
 		Addr: cfg.HTTPAddr, Handler: handler.Router(),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
-		IdleTimeout: 60 * time.Second,
+		IdleTimeout: 60 * time.Second, WriteTimeout: 20 * time.Second, MaxHeaderBytes: 16 * 1024,
 	}
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
@@ -133,7 +142,7 @@ func runMaintenance(ctx context.Context, store *persistence.Store, cfg config.Co
 				logger.Debug("matchmaking deferred", "error", err)
 			}
 			if cycle%60 == 0 {
-				if _, err := store.DB.Exec(workCtx, `DELETE FROM auth_sessions WHERE expires_at<=now() OR (revoked_at IS NOT NULL AND revoked_at<now()-interval '1 day')`); err != nil {
+				if _, err := store.DB.Exec(workCtx, `DELETE FROM auth_sessions WHERE expires_at<=now() OR proof_expires_at<=now() OR (revoked_at IS NOT NULL AND revoked_at<now()-interval '1 day')`); err != nil {
 					logger.Warn("session cleanup failed", "error", err)
 				}
 			}
@@ -145,7 +154,9 @@ func runMaintenance(ctx context.Context, store *persistence.Store, cfg config.Co
 // If Purpur stops heartbeating, terminate the impacted active matches as
 // infrastructure failures. Never assign technical losses or Elo penalties.
 func checkServers(ctx context.Context, store *persistence.Store, match *matches.Service, ttl time.Duration) error {
-	if _, err := store.DB.Exec(ctx, `UPDATE game_servers SET status='OFFLINE' WHERE status='ONLINE' AND last_heartbeat<now()-$1*interval '1 second'`, ttl.Seconds()); err != nil {
+	if _, err := store.DB.Exec(ctx, `UPDATE game_servers SET status='OFFLINE'
+		WHERE status IN ('ONLINE','DRAINING')
+		AND (last_heartbeat IS NULL OR last_heartbeat<clock_timestamp()-$1*interval '1 second')`, ttl.Seconds()); err != nil {
 		return err
 	}
 	rows, err := store.DB.Query(ctx, `SELECT m.id,m.game_server_id FROM matches m JOIN game_servers g ON g.id=m.game_server_id WHERE g.status='OFFLINE' AND m.status IN ('AWAITING_ACCEPTANCE','WAITING_FOR_PLAYERS','PLAYING','PREPARING') ORDER BY m.id LIMIT 100`)
@@ -180,7 +191,7 @@ func migrate(ctx context.Context, dsn string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {

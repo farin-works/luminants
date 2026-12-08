@@ -16,7 +16,7 @@ import (
 
 const DefaultHasJoinedURL = "https://authserver.ely.by/session/hasJoined"
 
-var ErrProofRejected = errors.New("Ely.by proof rejected")
+var ErrProofRejected = errors.New("ely.by proof rejected")
 
 type Profile struct {
 	ID   uuid.UUID
@@ -53,14 +53,14 @@ func (e *ElyClient) HasJoined(ctx context.Context, username, serverID string) (P
 	}
 	res, err := e.client.Do(req)
 	if err != nil {
-		return Profile{}, fmt.Errorf("Ely.by unavailable: %w", err)
+		return Profile{}, fmt.Errorf("ely.by unavailable: %w", err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotFound {
 		return Profile{}, ErrProofRejected
 	}
 	if res.StatusCode != http.StatusOK {
-		return Profile{}, fmt.Errorf("Ely.by returned HTTP %d", res.StatusCode)
+		return Profile{}, fmt.Errorf("ely.by returned HTTP %d", res.StatusCode)
 	}
 	var body struct {
 		ID   string `json:"id"`

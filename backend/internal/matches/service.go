@@ -6,6 +6,7 @@ import (
 	"github.com/farin-works/luminants/backend/internal/ratings"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"time"
 )
@@ -43,11 +44,17 @@ func scan(row pgx.Row) (m Match, err error) {
 	return
 }
 func (s *Service) transact(ctx context.Context, fn func(pgx.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
 		return e
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer func() {
+		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 	if e = fn(tx); e != nil {
 		return e
 	}
@@ -100,7 +107,7 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 		}
 		if ticketA != uuid.Nil {
 			var used bool
-			e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM match_events WHERE event_type='MATCH_QUEUE_TICKETS' AND (payload->>'ticketA' IN ($1,$2) OR payload->>'ticketB' IN ($1,$2)))`, ticketA.String(), ticketB.String()).Scan(&used)
+			e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM consumed_queue_tickets WHERE ticket IN ($1,$2))`, ticketA, ticketB).Scan(&used)
 			if e != nil {
 				return e
 			}
@@ -126,7 +133,7 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 			}
 		}
 		var id uuid.UUID
-		e = tx.QueryRow(ctx, `INSERT INTO matches(mode_id,season_id,status,accept_deadline) SELECT g.id,s.id,'AWAITING_ACCEPTANCE',now()+$3*interval '1 second' FROM game_modes g CROSS JOIN seasons s WHERE g.id=$1 AND g.enabled AND s.id=$2 AND s.status='ACTIVE' RETURNING id`, mode, season, s.acceptTimeout.Seconds()).Scan(&id)
+		e = tx.QueryRow(ctx, `INSERT INTO matches(mode_id,season_id,status,accept_deadline) SELECT g.id,s.id,'AWAITING_ACCEPTANCE',now()+$3*interval '1 second' FROM game_modes g CROSS JOIN seasons s WHERE g.id=$1 AND g.enabled AND s.id=$2 AND s.status='ACTIVE' AND s.starts_at<=now() AND (s.ends_at IS NULL OR s.ends_at>now()) RETURNING id`, mode, season, s.acceptTimeout.Seconds()).Scan(&id)
 		if e != nil {
 			return e
 		}
@@ -135,7 +142,7 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 			return e
 		}
 		var arena, server uuid.UUID
-		e = tx.QueryRow(ctx, `SELECT a.id,g.id FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity ORDER BY g.id,a.id LIMIT 1 FOR UPDATE OF g,a SKIP LOCKED`, mode, region, s.heartbeatTTL.Seconds()).Scan(&arena, &server)
+		e = tx.QueryRow(ctx, `SELECT a.id,g.id FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND g.revoked_at IS NULL AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity ORDER BY g.id,a.id LIMIT 1 FOR UPDATE OF g,a SKIP LOCKED`, mode, region, s.heartbeatTTL.Seconds()).Scan(&arena, &server)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrNoArena
 		}
@@ -167,6 +174,10 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 			return e
 		}
 		if ticketA != uuid.Nil {
+			_, e = tx.Exec(ctx, "INSERT INTO consumed_queue_tickets(ticket,match_id) VALUES($1,$3),($2,$3)", ticketA, ticketB, id)
+			if e != nil {
+				return e
+			}
 			_, e = tx.Exec(ctx, `INSERT INTO match_events(match_id,event_type,payload) VALUES($1,'MATCH_QUEUE_TICKETS',jsonb_build_object('ticketA',$2::text,'ticketB',$3::text))`, id, ticketA.String(), ticketB.String())
 			if e != nil {
 				return e
@@ -174,6 +185,13 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 		}
 		return event(ctx, tx, id, "MATCH_CREATED")
 	})
+	if e != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(e, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "consumed_queue_tickets_pkey" {
+			return Match{}, ErrConflict
+		}
+		return Match{}, e
+	}
 	return
 }
 func lock(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Match, error) {
@@ -186,6 +204,27 @@ func participant(ctx context.Context, tx pgx.Tx, id, player uuid.UUID) error {
 		return e
 	}
 	if !ok {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// DRAINING servers can finish their already assigned matches; stale, offline,
+// or revoked servers cannot create authoritative gameplay transitions. Every
+// match callback first locks the match row and then takes a shared server row
+// lock so credential revocation cannot race its authorization decision.
+func (s *Service) liveServer(ctx context.Context, tx pgx.Tx, server uuid.UUID) error {
+	var live bool
+	err := tx.QueryRow(ctx, `SELECT revoked_at IS NULL AND status IN ('ONLINE','DRAINING')
+	AND last_heartbeat>clock_timestamp()-$2*interval '1 second'
+	FROM game_servers WHERE id=$1 FOR SHARE`, server, s.heartbeatTTL.Seconds()).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrForbidden
+	}
+	if err != nil {
+		return err
+	}
+	if !live {
 		return ErrForbidden
 	}
 	return nil
@@ -268,6 +307,9 @@ func (s *Service) Start(ctx context.Context, id, server uuid.UUID) error {
 		if m.ServerID == nil || *m.ServerID != server {
 			return ErrForbidden
 		}
+		if e = s.liveServer(ctx, tx, server); e != nil {
+			return e
+		}
 		if m.Status == "PLAYING" {
 			return nil
 		}
@@ -307,6 +349,9 @@ func (s *Service) Finish(ctx context.Context, id, server, winner uuid.UUID, reas
 		}
 		if m.ServerID == nil || *m.ServerID != server {
 			return ErrForbidden
+		}
+		if e = s.liveServer(ctx, tx, server); e != nil {
+			return e
 		}
 		if !validReason(reason) {
 			return ErrConflict
@@ -412,6 +457,9 @@ func (s *Service) Fail(ctx context.Context, id, server uuid.UUID) error {
 		if m.ServerID == nil || *m.ServerID != server {
 			return ErrForbidden
 		}
+		if e = s.liveServer(ctx, tx, server); e != nil {
+			return e
+		}
 		if m.Status == "TECHNICAL_FAILURE" {
 			return nil
 		}
@@ -452,7 +500,7 @@ func (s *Service) SetTimeouts(accept, join, heartbeat time.Duration) {
 // Available checks whether a match can currently reserve an arena in this region.
 func (s *Service) Available(ctx context.Context, mode, region string) (bool, error) {
 	var available bool
-	e := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity)`, mode, region, s.heartbeatTTL.Seconds()).Scan(&available)
+	e := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND g.revoked_at IS NULL AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity)`, mode, region, s.heartbeatTTL.Seconds()).Scan(&available)
 	return available, e
 }
 
@@ -522,7 +570,7 @@ func (s *Service) FailIfServerOffline(ctx context.Context, id, server uuid.UUID,
 			return e
 		}
 		var offline bool
-		e = tx.QueryRow(ctx, `SELECT status='OFFLINE' OR last_heartbeat IS NULL OR last_heartbeat<=clock_timestamp()-$2*interval '1 second' FROM game_servers WHERE id=$1`, server, staleTTL.Seconds()).Scan(&offline)
+		e = tx.QueryRow(ctx, `SELECT revoked_at IS NOT NULL OR status='OFFLINE' OR last_heartbeat IS NULL OR last_heartbeat<=clock_timestamp()-$2*interval '1 second' FROM game_servers WHERE id=$1`, server, staleTTL.Seconds()).Scan(&offline)
 		if e != nil {
 			return e
 		}

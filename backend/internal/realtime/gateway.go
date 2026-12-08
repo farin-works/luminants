@@ -17,6 +17,7 @@ import (
 	"github.com/farin-works/luminants/backend/internal/auth"
 	"github.com/farin-works/luminants/backend/internal/matches"
 	"github.com/farin-works/luminants/backend/internal/matchmaking"
+	"github.com/farin-works/luminants/backend/internal/netpolicy"
 	"github.com/farin-works/luminants/backend/internal/sessions"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,21 +27,26 @@ import (
 const maxMessageSize = 16 * 1024
 
 type Gateway struct {
-	Auth     *auth.Service
-	Session  *sessions.Service
-	Queue    *matchmaking.Service
-	Matches  *matches.Service
-	DB       *pgxpool.Pool
-	Logger   *slog.Logger
-	Presence redis.UniversalClient
-	active   atomic.Int64
-	closing  atomic.Bool
-	peers    sync.Map // active *websocket.Conn
-	MaxConns int64
+	Auth        *auth.Service
+	Session     *sessions.Service
+	Queue       *matchmaking.Service
+	Matches     *matches.Service
+	DB          *pgxpool.Pool
+	Logger      *slog.Logger
+	Presence    redis.UniversalClient
+	active      atomic.Int64
+	closing     atomic.Bool
+	peers       sync.Map // active *websocket.Conn
+	MaxConns    int64
+	admissionMu sync.Mutex
+	perIP       map[string]int
+	MaxPerIP    int
+	ClientIP    func(*http.Request) string
+	authSlots   chan struct{}
 }
 
 func New(a *auth.Service, sess *sessions.Service, q *matchmaking.Service, m *matches.Service, db *pgxpool.Pool, logger *slog.Logger) *Gateway {
-	return &Gateway{Auth: a, Session: sess, Queue: q, Matches: m, DB: db, Logger: logger, MaxConns: 2000}
+	return &Gateway{Auth: a, Session: sess, Queue: q, Matches: m, DB: db, Logger: logger, MaxConns: 2000, MaxPerIP: 32, perIP: make(map[string]int), authSlots: make(chan struct{}, 32)}
 }
 
 type Envelope struct {
@@ -54,19 +60,50 @@ type Envelope struct {
 
 type peer struct {
 	conn          *websocket.Conn
-	writeMu       sync.Mutex
-	player        atomic.Value // uuid.UUID
-	token         atomic.Value // opaque Luminants token, never logged
+	identity      atomic.Pointer[identity] // immutable player/token pair
+	remoteIP      string
+	challengeID   string // read loop only
 	attempts      atomic.Int32
 	presenceToken string
 	gate          *Gateway
+}
+
+type identity struct {
+	player uuid.UUID
+	token  string
+}
+
+// reserve bounds both total and per-address upgraded connections. RemoteAddr is
+// the transport peer, not an untrusted forwarded header.
+func (g *Gateway) reserve(addr string) bool {
+	g.admissionMu.Lock()
+	defer g.admissionMu.Unlock()
+	if g.closing.Load() || g.active.Load() >= g.MaxConns || g.perIP[addr] >= g.MaxPerIP {
+		return false
+	}
+	if g.perIP == nil {
+		g.perIP = make(map[string]int)
+	}
+	g.perIP[addr]++
+	g.active.Add(1)
+	return true
+}
+func (g *Gateway) release(addr string) {
+	g.admissionMu.Lock()
+	defer g.admissionMu.Unlock()
+	g.active.Add(-1)
+	if g.perIP[addr] <= 1 {
+		delete(g.perIP, addr)
+	} else {
+		g.perIP[addr]--
+	}
 }
 
 // Close terminates upgraded sockets, which are not drained by http.Server.Shutdown.
 func (g *Gateway) Close() {
 	g.closing.Store(true)
 	g.peers.Range(func(key, _ any) bool {
-		_ = key.(*websocket.Conn).Close(websocket.StatusGoingAway, "server shutting down")
+		_ = key.(*websocket.Conn).CloseNow()
 		return true
 	})
 }
@@ -76,12 +113,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
 	}
-	if g.active.Add(1) > g.MaxConns {
-		g.active.Add(-1)
+	addr := netpolicy.ClientIP(r, nil)
+	if g.ClientIP != nil {
+		addr = g.ClientIP(r)
+	}
+	if !g.reserve(addr) {
 		http.Error(w, "realtime connection limit reached", http.StatusServiceUnavailable)
 		return
 	}
-	defer g.active.Add(-1)
+	defer g.release(addr)
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
@@ -89,20 +129,29 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(maxMessageSize)
 	g.peers.Store(conn, struct{}{})
 	defer g.peers.Delete(conn)
-	defer conn.Close(websocket.StatusNormalClosure, "")
+	defer func() { _ = conn.CloseNow() }()
+	if g.closing.Load() {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := &peer{conn: conn, gate: g}
+	p := &peer{conn: conn, gate: g, remoteIP: addr}
 	p.presenceToken = uuid.NewString()
-	p.player.Store(uuid.Nil)
-	p.token.Store("")
-	defer p.leavePresence()
-	go p.pulse(ctx, cancel)
-	go p.stream(ctx, cancel)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait(); p.leavePresence() }()
+	workers.Go(func() { p.pulse(ctx, cancel) })
+	workers.Go(func() { p.stream(ctx, cancel) })
+	authDeadline := time.Now().Add(60 * time.Second)
 	windowStarted := time.Now()
 	windowRequests := 0
 	for {
-		kind, raw, err := conn.Read(ctx)
+		readCtx := ctx
+		readCancel := func() {}
+		if p.identity.Load() == nil {
+			readCtx, readCancel = context.WithDeadline(ctx, authDeadline)
+		}
+		kind, raw, err := conn.Read(readCtx)
+		readCancel()
 		if err != nil {
 			return
 		}
@@ -124,11 +173,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.failure(ctx, msg.RequestID, "INVALID_MESSAGE", "invalid protocol envelope")
 			continue
 		}
-		if err := p.dispatch(ctx, msg); err != nil {
+		opCtx, opCancel := context.WithTimeout(ctx, 10*time.Second)
+		err = p.dispatch(opCtx, msg)
+		opCancel()
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			g.Logger.Warn("realtime request failed", "type", msg.Type, "error", err)
+			g.Logger.Debug("realtime request rejected")
 			p.failure(ctx, msg.RequestID, "REQUEST_FAILED", "operation rejected")
 		}
 	}
@@ -148,8 +200,6 @@ func (p *peer) sendWithID(ctx context.Context, name, request, eventID string, pa
 	if err != nil {
 		return err
 	}
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return p.conn.Write(wctx, websocket.MessageText, raw)
@@ -176,31 +226,50 @@ func (p *peer) readData(raw json.RawMessage, target any) error {
 }
 
 func (p *peer) requirePlayer(ctx context.Context) (uuid.UUID, error) {
-	id := p.player.Load().(uuid.UUID)
-	if id == uuid.Nil {
+	binding := p.identity.Load()
+	if binding == nil {
 		return uuid.Nil, sessions.ErrUnauthorized
 	}
-	token := p.token.Load().(string)
-	if token == "" {
+	verified, err := p.gate.Session.Validate(ctx, binding.token)
+	if err != nil || verified != binding.player {
 		return uuid.Nil, sessions.ErrUnauthorized
 	}
-	verified, err := p.gate.Session.Authenticate(ctx, token)
-	if err != nil || verified != id {
-		p.player.Store(uuid.Nil)
-		p.token.Store("")
-		return uuid.Nil, sessions.ErrUnauthorized
-	}
-	return id, nil
+	return binding.player, nil
 }
 
 func (p *peer) dispatch(ctx context.Context, msg Envelope) error {
+	// Authentication is a one-time transition per socket. A refreshed token
+	// is presented on a new connection, as required by the Fabric contract.
+	switch msg.Type {
+	case "auth.challenge", "auth.verify", "auth.resume":
+		if p.identity.Load() != nil {
+			return sessions.ErrUnauthorized
+		}
+		if p.attempts.Add(1) > 10 {
+			return errors.New("authentication attempt limit exceeded")
+		}
+		// A source limit survives reconnects and cannot be charged to a victim's username.
+		if p.gate.Presence != nil {
+			const limiter = `local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('PEXPIRE',KEYS[1],60000) end; return n`
+			n, err := p.gate.Presence.Eval(ctx, limiter, []string{"rate:ws:auth:" + p.remoteIP}).Int64()
+			if err != nil || n > 60 {
+				return errors.New("authentication rate limit exceeded")
+			}
+		}
+		if p.gate.authSlots != nil {
+			select {
+			case p.gate.authSlots <- struct{}{}:
+				defer func() { <-p.gate.authSlots }()
+			default:
+				return errors.New("authentication capacity exhausted")
+			}
+		}
+	}
 	switch msg.Type {
 	case "ping":
 		return p.send(ctx, "pong", msg.RequestID, map[string]any{})
 	case "auth.challenge":
-		if p.attempts.Add(1) > 5 {
-			return errors.New("challenge attempt limit exceeded")
-		}
+
 		var v struct {
 			Username string `json:"username"`
 		}
@@ -211,6 +280,7 @@ func (p *peer) dispatch(ctx context.Context, msg Envelope) error {
 		if err != nil {
 			return err
 		}
+		p.challengeID = challenge.ID
 		return p.send(ctx, "auth.challenge", msg.RequestID, challenge)
 	case "auth.verify":
 		var v struct {
@@ -219,12 +289,15 @@ func (p *peer) dispatch(ctx context.Context, msg Envelope) error {
 		if err := p.readData(msg.Data, &v); err != nil {
 			return err
 		}
+		if p.challengeID == "" || p.challengeID != v.ChallengeID {
+			return sessions.ErrUnauthorized
+		}
+		p.challengeID = ""
 		result, err := p.gate.Auth.Verify(ctx, v.ChallengeID)
 		if err != nil {
 			return err
 		}
-		p.player.Store(result.Player.ID)
-		p.token.Store(result.Session.Token)
+		p.identity.Store(&identity{player: result.Player.ID, token: result.Session.Token})
 		if err := p.updatePresence(ctx); err != nil {
 			return err
 		}
@@ -243,8 +316,7 @@ func (p *peer) dispatch(ctx context.Context, msg Envelope) error {
 		if err != nil {
 			return err
 		}
-		p.player.Store(id)
-		p.token.Store(v.Token)
+		p.identity.Store(&identity{player: id, token: v.Token})
 		if err := p.updatePresence(ctx); err != nil {
 			return err
 		}
@@ -350,17 +422,19 @@ func (p *peer) pulse(ctx context.Context, cancel context.CancelFunc) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			token := p.token.Load().(string)
-			if token != "" {
+			if p.identity.Load() != nil {
 				checkCtx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
-				_, authErr := p.gate.Session.Authenticate(checkCtx, token)
+				_, authErr := p.requirePlayer(checkCtx)
 				checkCancel()
 				if authErr != nil {
 					p.failure(ctx, "", "SESSION_EXPIRED", "session no longer valid")
 					cancel()
 					return
 				}
-				if err := p.updatePresence(ctx); err != nil {
+				presenceCtx, presenceCancel := context.WithTimeout(ctx, 5*time.Second)
+				presenceErr := p.updatePresence(presenceCtx)
+				presenceCancel()
+				if presenceErr != nil {
 					cancel()
 					return
 				}
@@ -380,10 +454,11 @@ func (p *peer) updatePresence(ctx context.Context) error {
 	if p.gate.Presence == nil {
 		return nil
 	}
-	player := p.player.Load().(uuid.UUID)
-	if player == uuid.Nil {
+	binding := p.identity.Load()
+	if binding == nil {
 		return nil
 	}
+	player := binding.player
 	return p.gate.Presence.Set(ctx, "presence:"+player.String(), p.presenceToken, 45*time.Second).Err()
 }
 
@@ -391,10 +466,11 @@ func (p *peer) leavePresence() {
 	if p.gate.Presence == nil {
 		return
 	}
-	player := p.player.Load().(uuid.UUID)
-	if player == uuid.Nil {
+	binding := p.identity.Load()
+	if binding == nil {
 		return
 	}
+	player := binding.player
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	const compareDelete = `if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`
@@ -414,9 +490,16 @@ func (p *peer) stream(ctx context.Context, cancel context.CancelFunc) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			id := p.player.Load().(uuid.UUID)
-			if id == uuid.Nil {
+			if p.identity.Load() == nil {
 				continue
+			}
+			authCtx, authCancel := context.WithTimeout(ctx, 5*time.Second)
+			id, authErr := p.requirePlayer(authCtx)
+			authCancel()
+			if authErr != nil {
+				p.failure(ctx, "", "SESSION_EXPIRED", "session no longer valid")
+				cancel()
+				return
 			}
 			if id != current {
 				current = id
@@ -450,6 +533,16 @@ func (p *peer) stream(ctx context.Context, cancel context.CancelFunc) {
 			if batchErr != nil {
 				continue
 			}
+			if len(batch) > 0 {
+				authCtx, authCancel := context.WithTimeout(ctx, 5*time.Second)
+				_, authErr := p.requirePlayer(authCtx)
+				authCancel()
+				if authErr != nil {
+					cancel()
+					return
+				}
+			}
+			batchCtx, batchCancel := context.WithTimeout(ctx, 5*time.Second)
 			for _, event := range batch {
 				name := event.kind
 				switch event.kind {
@@ -466,12 +559,14 @@ func (p *peer) stream(ctx context.Context, cancel context.CancelFunc) {
 				case "MATCH_TECHNICAL_FAILURE":
 					name = "match.technical_failure"
 				}
-				if err := p.sendWithID(ctx, name, "", event.id.String(), map[string]any{"matchId": event.matchID}); err != nil {
+				if err := p.sendWithID(batchCtx, name, "", event.id.String(), map[string]any{"matchId": event.matchID}); err != nil {
+					batchCancel()
 					cancel()
 					return
 				}
 				cursorTime, cursorID = event.at, event.id
 			}
+			batchCancel()
 		}
 	}
 }

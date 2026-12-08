@@ -10,6 +10,7 @@ import (
 	"github.com/farin-works/luminants/backend/internal/sanctions"
 	"github.com/farin-works/luminants/backend/internal/sessions"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"os"
@@ -23,11 +24,14 @@ func TestMatchLifecycle(t *testing.T) {
 	db := database(t)
 	r := redisClient(t)
 	ctx := t.Context()
-	migration, e := os.ReadFile("../../migrations/00002_integrity.sql")
-	must(t, e)
-	up, _, _ := strings.Cut(string(migration), "-- +goose Down")
-	_, e = db.Exec(ctx, up)
-	must(t, e)
+	var e error
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+		migration, err := os.ReadFile("../../migrations/" + name)
+		must(t, err)
+		up, _, _ := strings.Cut(string(migration), "-- +goose Down")
+		_, err = db.Exec(ctx, up)
+		must(t, err)
+	}
 	ms := matches.New(db)
 	gs := gameservers.New(db)
 	q := matchmaking.New(db, r, ms)
@@ -111,6 +115,32 @@ func TestMatchLifecycle(t *testing.T) {
 	}
 	must(t, gs.RecordMatchEvent(ctx, m.ID, server, b, uuid.New(), "match.player_connected", nil))
 	must(t, ms.Start(ctx, m.ID, server))
+	if e = gs.RecordMatchEvent(ctx, m.ID, server, uuid.Nil, uuid.New(), "match.round_finished", map[string]any{"payload": strings.Repeat("x", 17<<10)}); !errors.Is(e, matches.ErrConflict) {
+		t.Fatalf("accepted oversized server event: %v", e)
+	}
+	var replayEvent uuid.UUID
+	for i := range 126 {
+		id := uuid.New()
+		if i == 0 {
+			replayEvent = id
+		}
+		must(t, gs.RecordMatchEvent(ctx, m.ID, server, uuid.Nil, id, "match.round_finished", map[string]any{"sequence": i}))
+	}
+	// The two connection events and 126 round events fill the durable budget.
+	if e = gs.RecordMatchEvent(ctx, m.ID, server, uuid.Nil, uuid.New(), "match.round_finished", nil); !errors.Is(e, matches.ErrConflict) {
+		t.Fatalf("compromised server exceeded per-match event budget: %v", e)
+	}
+	// Exact replay remains idempotent even when the event budget is exhausted.
+	must(t, gs.RecordMatchEvent(ctx, m.ID, server, uuid.Nil, replayEvent, "match.round_finished", map[string]any{"sequence": 0}))
+	_, e = db.Exec(ctx, "UPDATE game_servers SET last_heartbeat=now()-interval '2 minutes' WHERE id=$1", server)
+	must(t, e)
+	if e = gs.RecordMatchEvent(ctx, m.ID, server, uuid.Nil, uuid.New(), "match.round_finished", nil); !errors.Is(e, matches.ErrForbidden) {
+		t.Fatalf("stale server emitted event: %v", e)
+	}
+	if e = ms.Finish(ctx, m.ID, server, a, "NORMAL"); !errors.Is(e, matches.ErrForbidden) {
+		t.Fatalf("stale server finalized rated match: %v", e)
+	}
+	must(t, gs.Heartbeat(ctx, server))
 	if e = ms.Finish(ctx, m.ID, uuid.New(), a, "NORMAL"); !errors.Is(e, matches.ErrForbidden) {
 		t.Fatalf("wrong server finish: %v", e)
 	}
@@ -273,7 +303,7 @@ func TestMatchLifecycle(t *testing.T) {
 	must(t, e)
 	restore, e := db.Begin(ctx)
 	must(t, e)
-	defer restore.Rollback(context.WithoutCancel(ctx))
+	defer func() { _ = restore.Rollback(context.WithoutCancel(ctx)) }()
 	_, e = restore.Exec(ctx, "UPDATE game_servers SET status='ONLINE',last_heartbeat=now() WHERE id=$1", server)
 	must(t, e)
 	done := make(chan error, 1)
@@ -339,7 +369,7 @@ func TestMatchLifecycle(t *testing.T) {
 	if n != 2 {
 		t.Fatal("technical loss not rated")
 	}
-	sessionService := sessions.NewService(db, time.Minute)
+	sessionService := sessions.NewService(db, time.Minute, 24*time.Hour)
 	session, e := sessionService.Issue(ctx, a)
 	must(t, e)
 	sanctionService := sanctions.New(db)
@@ -390,4 +420,315 @@ func TestMatchLifecycle(t *testing.T) {
 		t.Fatalf("custom high K not applied: %d", delta)
 	}
 
+}
+
+func TestActiveSeasonDatesGateQueueAndDirectMatch(t *testing.T) {
+	db := database(t)
+	r := redisClient(t)
+	ctx := t.Context()
+	migration, err := os.ReadFile("../../migrations/00005_server_credential_revocation.sql")
+	must(t, err)
+	up, _, ok := strings.Cut(string(migration), "-- +goose Down")
+	if !ok {
+		t.Fatal("migration 00005 without Down")
+	}
+	_, err = db.Exec(ctx, up)
+	must(t, err)
+	var season uuid.UUID
+	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
+	var a, b uuid.UUID
+	for _, id := range []*uuid.UUID{&a, &b} {
+		must(t, db.QueryRow(ctx, "INSERT INTO players(nickname) VALUES('season-gate') RETURNING id").Scan(id))
+	}
+	ms := matches.New(db)
+	gs := gameservers.New(db)
+	region := uuid.NewString()
+	server, _, err := gs.Register(ctx, region, "127.0.0.1", []string{"sumo"}, 1)
+	must(t, err)
+	must(t, gs.Heartbeat(ctx, server))
+	_, err = gs.AddArena(ctx, server, "sumo", "season-gate")
+	must(t, err)
+	q := matchmaking.New(db, r, ms)
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name  string
+		start time.Time
+		end   time.Time
+	}{
+		{"future season", now.Add(24 * time.Hour), now.Add(48 * time.Hour)},
+		{"ended season", now.Add(-48 * time.Hour), now.Add(-24 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := db.Exec(ctx, "UPDATE seasons SET starts_at=$2,ends_at=$3 WHERE id=$1", season, tc.start, tc.end)
+			must(t, err)
+			if _, err := q.Join(ctx, a, "sumo", region); !errors.Is(err, matchmaking.ErrIneligible) {
+				t.Fatalf("joined out-of-window season: %v", err)
+			}
+			if _, err := ms.Create(ctx, "sumo", season, a, b, region); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("created match outside season dates: %v", err)
+			}
+		})
+	}
+	_, err = db.Exec(ctx, "UPDATE seasons SET starts_at=now()-interval '1 day',ends_at=now()+interval '1 day' WHERE id=$1", season)
+	must(t, err)
+	m, err := ms.Create(ctx, "sumo", season, a, b, region)
+	must(t, err)
+	must(t, ms.Decline(ctx, m.ID, a))
+}
+
+func TestLegacyQueueTicketsAreBackfilledAndBecomeUnique(t *testing.T) {
+	db := database(t)
+	ctx := t.Context()
+	var season, match uuid.UUID
+	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
+	must(t, db.QueryRow(ctx, "INSERT INTO matches(mode_id,season_id,status) VALUES('sumo',$1,'CREATED') RETURNING id", season).Scan(&match))
+	a, b := uuid.New(), uuid.New()
+	_, err := db.Exec(ctx, `INSERT INTO match_events(match_id,event_type,payload)
+VALUES($1,'MATCH_QUEUE_TICKETS',jsonb_build_object('ticketA',$2::text,'ticketB',$3::text))`, match, a.String(), b.String())
+	must(t, err)
+	migration, err := os.ReadFile("../../migrations/00004_match_queue_integrity.sql")
+	must(t, err)
+	up, _, _ := strings.Cut(string(migration), "-- +goose Down")
+	_, err = db.Exec(ctx, up)
+	must(t, err)
+	var count int
+	must(t, db.QueryRow(ctx, "SELECT count(*) FROM consumed_queue_tickets WHERE ticket IN ($1,$2) AND match_id=$3", a, b, match).Scan(&count))
+	if count != 2 {
+		t.Fatalf("legacy ticket migration lost records: %d", count)
+	}
+	_, err = db.Exec(ctx, "INSERT INTO consumed_queue_tickets(ticket,match_id) VALUES($1,$2)", a, match)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("replayed ticket was not rejected by durable uniqueness: %v", err)
+	}
+}
+
+func TestRevokedGameServerCannotActOnAssignedMatches(t *testing.T) {
+	db := database(t)
+	ctx := t.Context()
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+		migration, err := os.ReadFile("../../migrations/" + name)
+		must(t, err)
+		up, _, ok := strings.Cut(string(migration), "-- +goose Down")
+		if !ok {
+			t.Fatal("migration without Down: " + name)
+		}
+		_, err = db.Exec(ctx, up)
+		must(t, err)
+	}
+	serverService := gameservers.New(db)
+	matchService := matches.New(db)
+	region := uuid.NewString()
+	server, token, err := serverService.Register(ctx, region, "127.0.0.1", []string{"sumo"}, 2)
+	must(t, err)
+	must(t, serverService.Heartbeat(ctx, server))
+	for range 2 {
+		_, err = serverService.AddArena(ctx, server, "sumo", uuid.NewString())
+		must(t, err)
+	}
+	var season uuid.UUID
+	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
+	createReady := func(start bool) (matches.Match, uuid.UUID, uuid.UUID, uuid.UUID) {
+		t.Helper()
+		var a, b uuid.UUID
+		for _, id := range []*uuid.UUID{&a, &b} {
+			must(t, db.QueryRow(ctx, "INSERT INTO players(nickname) VALUES('revoke-test') RETURNING id").Scan(id))
+		}
+		m, err := matchService.Create(ctx, "sumo", season, a, b, region)
+		must(t, err)
+		must(t, matchService.Accept(ctx, m.ID, a))
+		must(t, matchService.Accept(ctx, m.ID, b))
+		eventID := uuid.New()
+		must(t, serverService.RecordMatchEvent(ctx, m.ID, server, a, eventID, "match.player_connected", nil))
+		must(t, serverService.RecordMatchEvent(ctx, m.ID, server, b, uuid.New(), "match.player_connected", nil))
+		if start {
+			must(t, matchService.Start(ctx, m.ID, server))
+		}
+		return m, a, b, eventID
+	}
+	waiting, wa, _, connectionID := createReady(false)
+	playing, pa, _, _ := createReady(true)
+	if _, err = serverService.Authenticate(ctx, token); err != nil {
+		t.Fatalf("fresh server credential rejected: %v", err)
+	}
+	if err = serverService.Revoke(ctx, server, "", "incident"); !errors.Is(err, gameservers.ErrInvalidRevocation) {
+		t.Fatalf("unattributed operator revocation accepted: %v", err)
+	}
+	// A failed audit insertion must roll back the server revocation itself.
+	_, err = db.Exec(ctx, `ALTER TABLE admin_audit_log ADD CONSTRAINT test_reject_server_revoke CHECK(action <> 'SERVER_CREDENTIAL_REVOKED')`)
+	must(t, err)
+	if err = serverService.Revoke(ctx, server, "operator-test", "must audit"); err == nil {
+		t.Fatal("revocation committed despite rejected audit")
+	}
+	var stillOnline bool
+	must(t, db.QueryRow(ctx, "SELECT status='ONLINE' AND revoked_at IS NULL FROM game_servers WHERE id=$1", server).Scan(&stillOnline))
+	if !stillOnline {
+		t.Fatal("failed audit left server revoked")
+	}
+	_, err = db.Exec(ctx, "ALTER TABLE admin_audit_log DROP CONSTRAINT test_reject_server_revoke")
+	must(t, err)
+	must(t, serverService.Revoke(ctx, server, "operator-test", "credential suspected compromised"))
+	must(t, serverService.Revoke(ctx, server, "operator-test", "duplicate request"))
+	var revokedAt time.Time
+	var status string
+	must(t, db.QueryRow(ctx, "SELECT revoked_at,status FROM game_servers WHERE id=$1", server).Scan(&revokedAt, &status))
+	if status != "OFFLINE" || revokedAt.IsZero() {
+		t.Fatalf("revocation not persisted: status=%s at=%s", status, revokedAt)
+	}
+	var auditCount int
+	var operator, reason string
+	must(t, db.QueryRow(ctx, `SELECT count(*), min(details->>'operator'), min(details->>'reason')
+	FROM admin_audit_log WHERE action='SERVER_CREDENTIAL_REVOKED' AND target_type='GAME_SERVER' AND target_id=$1`, server.String()).Scan(&auditCount, &operator, &reason))
+	if auditCount != 1 || operator != "operator-test" || reason != "credential suspected compromised" {
+		t.Fatalf("non-durable or duplicate revocation audit: count=%d operator=%q reason=%q", auditCount, operator, reason)
+	}
+	if _, err = serverService.Authenticate(ctx, token); !errors.Is(err, gameservers.ErrUnauthorized) {
+		t.Fatalf("revoked credential authenticated: %v", err)
+	}
+	if err = serverService.Heartbeat(ctx, server); !errors.Is(err, gameservers.ErrUnauthorized) {
+		t.Fatalf("revoked heartbeat refreshed server: %v", err)
+	}
+	if _, err = serverService.AddArena(ctx, server, "sumo", "unauthorized-arena"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("revoked server added arena: %v", err)
+	}
+	assignments, err := serverService.Assignments(ctx, server)
+	must(t, err)
+	if len(assignments) != 0 {
+		t.Fatalf("revoked server obtained assignments: %d", len(assignments))
+	}
+	if err = serverService.MatchOpponent(ctx, playing.ID, server, pa).Scan(&auditCount); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("revoked server obtained opponent: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"start", func() error { return matchService.Start(ctx, waiting.ID, server) }},
+		{"start replay", func() error { return matchService.Start(ctx, playing.ID, server) }},
+		{"finish", func() error { return matchService.Finish(ctx, playing.ID, server, pa, "NORMAL") }},
+		{"server failure", func() error { return matchService.Fail(ctx, playing.ID, server) }},
+		{"event", func() error {
+			return serverService.RecordMatchEvent(ctx, playing.ID, server, uuid.Nil, uuid.New(), "match.round_finished", nil)
+		}},
+		{"event replay", func() error {
+			return serverService.RecordMatchEvent(ctx, waiting.ID, server, wa, connectionID, "match.player_connected", nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.run(); !errors.Is(err, matches.ErrForbidden) {
+				t.Fatalf("revoked game-server callback authorized: %v", err)
+			}
+		})
+	}
+	available, err := matchService.Available(ctx, "sumo", region)
+	must(t, err)
+	if available {
+		t.Fatal("revoked server advertised available arena")
+	}
+	var freshA, freshB uuid.UUID
+	for _, id := range []*uuid.UUID{&freshA, &freshB} {
+		must(t, db.QueryRow(ctx, "INSERT INTO players(nickname) VALUES('unassigned') RETURNING id").Scan(id))
+	}
+	if _, err = matchService.Create(ctx, "sumo", season, freshA, freshB, region); !errors.Is(err, matches.ErrNoArena) {
+		t.Fatalf("revoked server allocated a new match: %v", err)
+	}
+	for _, m := range []matches.Match{waiting, playing} {
+		must(t, matchService.FailIfServerOffline(ctx, m.ID, server, 30*time.Second))
+		var state string
+		must(t, db.QueryRow(ctx, "SELECT status FROM matches WHERE id=$1", m.ID).Scan(&state))
+		if state != "TECHNICAL_FAILURE" {
+			t.Fatalf("revoked assigned server left active match %s: %s", m.ID, state)
+		}
+		var ratingCount int
+		must(t, db.QueryRow(ctx, "SELECT count(*) FROM rating_transactions WHERE match_id=$1", m.ID).Scan(&ratingCount))
+		if ratingCount != 0 {
+			t.Fatalf("revocation gave Elo for match %s", m.ID)
+		}
+	}
+}
+
+func TestServerRevocationWinsAgainstCallbackWaitingOnMatchLock(t *testing.T) {
+	db := database(t)
+	ctx := t.Context()
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+		migration, err := os.ReadFile("../../migrations/" + name)
+		must(t, err)
+		up, _, ok := strings.Cut(string(migration), "-- +goose Down")
+		if !ok {
+			t.Fatal("migration without Down: " + name)
+		}
+		_, err = db.Exec(ctx, up)
+		must(t, err)
+	}
+	serverService := gameservers.New(db)
+	matchService := matches.New(db)
+	region := uuid.NewString()
+	server, _, err := serverService.Register(ctx, region, "127.0.0.1", []string{"sumo"}, 1)
+	must(t, err)
+	must(t, serverService.Heartbeat(ctx, server))
+	_, err = serverService.AddArena(ctx, server, "sumo", "race")
+	must(t, err)
+	var season, a, b uuid.UUID
+	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
+	for _, id := range []*uuid.UUID{&a, &b} {
+		must(t, db.QueryRow(ctx, "INSERT INTO players(nickname) VALUES('race') RETURNING id").Scan(id))
+	}
+	m, err := matchService.Create(ctx, "sumo", season, a, b, region)
+	must(t, err)
+	must(t, matchService.Accept(ctx, m.ID, a))
+	must(t, matchService.Accept(ctx, m.ID, b))
+
+	// Force the callback to wait on its first lock (match row). Revocation
+	// needs only the server row and must commit before that callback proceeds.
+	blocker, err := db.Begin(ctx)
+	must(t, err)
+	defer func() { _ = blocker.Rollback(context.WithoutCancel(ctx)) }()
+	var locked uuid.UUID
+	must(t, blocker.QueryRow(ctx, "SELECT id FROM matches WHERE id=$1 FOR UPDATE", m.ID).Scan(&locked))
+	eventDone := make(chan error, 1)
+	go func() {
+		eventDone <- serverService.RecordMatchEvent(ctx, m.ID, server, a, uuid.New(), "match.player_connected", nil)
+	}()
+	select {
+	case err := <-eventDone:
+		t.Fatalf("callback bypassed held match lock: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	must(t, serverService.Revoke(ctx, server, "incident-response", "race regression"))
+	must(t, blocker.Commit(ctx))
+	select {
+	case err := <-eventDone:
+		if !errors.Is(err, matches.ErrForbidden) {
+			t.Fatalf("callback passed revocation barrier: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("revocation/callback lock ordering deadlocked")
+	}
+	var connections int
+	must(t, db.QueryRow(ctx, "SELECT count(*) FROM match_events WHERE match_id=$1 AND event_type='match.player_connected'", m.ID).Scan(&connections))
+	if connections != 0 {
+		t.Fatalf("revoked callback inserted %d connection events", connections)
+	}
+	// A shared server lock held by an authorized in-flight callback must
+	// likewise serialize an operator's subsequent exclusive revocation.
+	second, _, err := serverService.Register(ctx, region, "127.0.0.2", []string{"sumo"}, 1)
+	must(t, err)
+	serverLock, err := db.Begin(ctx)
+	must(t, err)
+	defer func() { _ = serverLock.Rollback(context.WithoutCancel(ctx)) }()
+	must(t, serverLock.QueryRow(ctx, "SELECT id FROM game_servers WHERE id=$1 FOR SHARE", second).Scan(&locked))
+	revokeDone := make(chan error, 1)
+	go func() { revokeDone <- serverService.Revoke(ctx, second, "incident-response", "shared lock") }()
+	select {
+	case err := <-revokeDone:
+		t.Fatalf("revocation bypassed server shared lock: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	must(t, serverLock.Commit(ctx))
+	select {
+	case err := <-revokeDone:
+		must(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("server shared-lock and revocation deadlocked")
+	}
 }

@@ -69,7 +69,7 @@ func environment(t *testing.T) (*persistence.Store, string) {
 	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	require(t, err)
 	t.Cleanup(db.Close)
-	for _, migration := range []string{"00001_initial.sql", "00002_integrity.sql"} {
+	for _, migration := range []string{"00001_initial.sql", "00002_integrity.sql", "00003_session_proof.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
 		contents, err := os.ReadFile("../../migrations/" + migration)
 		require(t, err)
 		up, _, ok := strings.Cut(string(contents), "-- +goose Down")
@@ -111,7 +111,7 @@ func post(t *testing.T, client *http.Client, base, path, bearer string, body any
 	}
 	resp, err := client.Do(req)
 	require(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	require(t, err)
 	if resp.StatusCode != want {
@@ -133,7 +133,7 @@ func get(t *testing.T, client *http.Client, base, path, bearer string, want int)
 	}
 	resp, err := client.Do(req)
 	require(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	require(t, err)
 	if resp.StatusCode != want {
@@ -183,7 +183,7 @@ func (p *wsPeer) receive(kind string) map[string]json.RawMessage {
 			Data map[string]json.RawMessage `json:"data"`
 		}
 		require(p.t, json.Unmarshal(raw, &event))
-		if event.Type == "error" {
+		if event.Type == "error" && kind != "error" {
 			p.t.Fatalf("realtime error %s", raw)
 		}
 		if event.Type == kind {
@@ -252,7 +252,7 @@ func TestFullFlow(t *testing.T) {
 	bootstrap := strings.Repeat("s", 40)
 	cfg := config.Config{AppEnv: "test", ServerAPIKey: bootstrap, MatchHistoryLimit: 30, TopLimit: 1000, SessionTTL: time.Minute, ChallengeTTL: 30 * time.Second, MatchJoinTimeout: 30 * time.Second, MatchAcceptTimeout: 15 * time.Second, ServerHeartbeatTTL: 30 * time.Second}
 	ps := players.NewService(store.DB)
-	ss := sessions.NewService(store.DB, cfg.SessionTTL)
+	ss := sessions.NewService(store.DB, cfg.SessionTTL, 24*time.Hour)
 	as := auth.NewService(store.Redis, ps, ss, auth.NewElyClient(ely.URL+"/session/hasJoined", ely.Client()), cfg.ChallengeTTL)
 	ms := matches.New(store.DB)
 	qs := matchmaking.New(store.DB, store.Redis, ms)
@@ -277,8 +277,25 @@ func TestFullFlow(t *testing.T) {
 	require(t, json.Unmarshal(registered["credential"], &credential))
 	post(t, client, server.URL, "/internal/v1/servers/heartbeat", credential, map[string]any{}, 200)
 	post(t, client, server.URL, "/internal/v1/servers/arenas", credential, map[string]any{"modeId": "sumo", "name": "Arena 1"}, 201)
-	a := dial(t, server.URL).authenticate("Steve", identities["Steve"])
+	owner := dial(t, server.URL)
+	owner.send("auth.challenge", map[string]string{"username": "Steve"})
+	proof := owner.receive("auth.challenge")
+	var challengeID string
+	require(t, json.Unmarshal(proof["challenge_id"], &challengeID))
+	stranger := dial(t, server.URL)
+	stranger.send("auth.verify", map[string]string{"challengeId": challengeID})
+	stranger.receive("error")
+	a := owner.authenticate("Steve", identities["Steve"])
 	b := dial(t, server.URL).authenticate("Alex", identities["Alex"])
+	a.ws.send("auth.resume", map[string]string{"token": b.token})
+	a.ws.receive("error")
+	a.ws.send("session.snapshot", map[string]any{})
+	snapshot := a.ws.receive("session.snapshot")
+	var snapshotID uuid.UUID
+	require(t, json.Unmarshal(snapshot["playerId"], &snapshotID))
+	if snapshotID != a.id {
+		t.Fatal("socket identity changed")
+	}
 	for _, p := range []playerSession{a, b} {
 		p.ws.send("queue.join", map[string]string{"modeId": "sumo", "region": "eu-test"})
 		p.ws.receive("queue.joined")
@@ -303,6 +320,7 @@ func TestFullFlow(t *testing.T) {
 		permit := post(t, client, server.URL, path, p.token, map[string]any{}, 200)
 		var token string
 		require(t, json.Unmarshal(permit["token"], &token))
+		post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/verify-permit", credential, map[string]any{"playerId": p.id, "token": strings.Repeat("A", 43)}, 403)
 		verified := post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/verify-permit", credential, map[string]any{"playerId": p.id, "token": token}, 200)
 		var elyUUID uuid.UUID
 		require(t, json.Unmarshal(verified["elyUuid"], &elyUUID))
@@ -337,4 +355,6 @@ func TestFullFlow(t *testing.T) {
 	get(t, client, server.URL, "/v1/me", a.token, 200)
 	post(t, client, server.URL, "/v1/sessions/revoke", a.token, map[string]any{}, 204)
 	get(t, client, server.URL, "/v1/me", a.token, 401)
+	resume.send("session.snapshot", map[string]any{})
+	resume.receive("error")
 }

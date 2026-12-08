@@ -117,6 +117,10 @@ func (g *GameAPI) authorize(w http.ResponseWriter, r *http.Request) (uuid.UUID, 
 		Fail(w, 401, "UNAUTHORIZED", "game server credential required")
 		return uuid.Nil, false
 	}
+	if g.Servers == nil {
+		Fail(w, 503, "NOT_READY", "game server authentication unavailable")
+		return uuid.Nil, false
+	}
 	id, err := g.Servers.Authenticate(r.Context(), token)
 	if err != nil {
 		Fail(w, 401, "UNAUTHORIZED", "invalid game server credential")
@@ -143,7 +147,7 @@ func (g *GameAPI) register(w http.ResponseWriter, r *http.Request) {
 	if !Decode(w, r, &body) {
 		return
 	}
-	if len(body.Region) > 48 || len(body.Address) > 256 || len(body.SupportedModes) > 32 || body.Capacity > 128 {
+	if len(body.Region) > 48 || len(body.Address) > 256 || len(body.SupportedModes) > 32 || body.Capacity > 128 || body.Capacity < 1 {
 		Fail(w, 400, "INVALID_SERVER", "server configuration exceeds bounds")
 		return
 	}
@@ -346,7 +350,15 @@ func (g *GameAPI) matchEvent(w http.ResponseWriter, r *http.Request) {
 		Fail(w, 400, "INVALID_EVENT", "unsupported event type")
 		return
 	}
-	if err := g.Servers.RecordMatchEvent(r.Context(), id, server, uuid.Nil, body.EventID, body.Type, body.Data); err != nil {
+	player := uuid.Nil
+	if body.PlayerID != nil {
+		player = *body.PlayerID
+	}
+	if body.Type == "match.player_disconnected" && player == uuid.Nil {
+		Fail(w, 400, "INVALID_EVENT", "playerId required for disconnect event")
+		return
+	}
+	if err := g.Servers.RecordMatchEvent(r.Context(), id, server, player, body.EventID, body.Type, body.Data); err != nil {
 		gameError(w, err)
 		return
 	}
