@@ -31,7 +31,12 @@ final class SumoRules implements GameModeRules {
     @Override public boolean lost(Location loc){return loc.getY()<79;}
 }
 final class BoxingRules implements GameModeRules {
-    @Override public boolean hit(Series s,int side,EntityDamageEvent e){e.setDamage(0);return s.hit(side);}
+    @Override public boolean hit(Series s,int side,EntityDamageEvent e){
+        // Cancelled or zero-strength damage is not a legitimate scored hit.
+        if(e.isCancelled()||e.getDamage()<=0)return false;
+        e.setDamage(0);
+        return s.hit(side);
+    }
     @Override public boolean damage(EntityDamageEvent e,Player p){e.setDamage(0);return false;}
 }
 abstract class CombatRules implements GameModeRules {

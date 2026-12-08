@@ -16,19 +16,12 @@ final class Backend {
         if (base.getUserInfo()!=null || base.getQuery()!=null || base.getFragment()!=null || !("https".equals(base.getScheme()) || ("http".equals(base.getScheme()) && ("127.0.0.1".equals(base.getHost()) || "localhost".equals(base.getHost()))))) throw new IllegalArgumentException("Backend requires HTTPS or loopback HTTP");
         this.token=token;
     }
-    JsonObject post(String path, Map<String,?> body) throws Exception { return request(path,body,false); }
-    JsonObject postRetry(String path,Map<String,?> body)throws Exception{
-        for(int attempt=0;;attempt++){
-            try{return post(path,body);}
-            catch(Failure e){if(attempt>=2||(e.status!=429&&e.status<500))throw e;}
-            catch(java.io.IOException e){if(attempt>=2)throw e;}
-            Thread.sleep(200L*(attempt+1));
-        }
-    }
+    JsonObject post(String path, Map<String,?> body) throws Exception { return request(path,body==null?null:gson.toJson(body),false); }
+    JsonObject postEvent(PendingEvents.Event event)throws Exception{return request(event.path(),event.body()==null?null:event.body().toString(),false);}
     JsonObject get(String path) throws Exception { return request(path,null,true); }
-    private JsonObject request(String path, Map<String,?> body, boolean get) throws Exception {
+    private JsonObject request(String path, String body, boolean get) throws Exception {
         var b=HttpRequest.newBuilder(base.resolve("/internal/v1/"+path)).timeout(Duration.ofSeconds(5)).header("Authorization","Bearer "+token);
-        if(get) b.GET(); else b.header("Content-Type","application/json").POST(body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(gson.toJson(body)));
+        if(get) b.GET(); else b.header("Content-Type","application/json").POST(body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body));
         var r=client.send(b.build(),HttpResponse.BodyHandlers.ofString());
         if(r.statusCode()<200 || r.statusCode()>=300) throw new Failure(r.statusCode());
         return r.body().isBlank()?new JsonObject():JsonParser.parseString(r.body()).getAsJsonObject();

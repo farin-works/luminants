@@ -37,7 +37,8 @@ final class BotAdapter {
                 Player p=hit.getDamager() instanceof Player a?a:hit.getDamager() instanceof Projectile pr&&pr.getShooter() instanceof Player a?a:null;
                 if(p==null||m.side(p)!=1-side){event.setCancelled(true);return true;}
                 if(m.slot.mode().equals("boxing")){
-                    event.setDamage(0);if(m.series.hit(1-side))engine.round(m,1-side);return true;
+                    if(event.isCancelled()||event.getDamage()<=0)return true;
+                    event.setDamage(0);boolean won=m.series.hit(1-side);engine.boxingScore(m);if(won)engine.round(m,1-side);return true;
                 }
             }
             if(m.slot.mode().equals("sumo")){
@@ -59,15 +60,11 @@ final class BotAdapter {
         String behavior=m.participants[side].behavior();
         if(Set.of("forfeit","disconnect").contains(behavior)){
             if(elapsed<3000)return;
-            m.active=false;m.terminal=true;m.pending=true;UUID event=UUID.randomUUID();
-            plugin.submit(()->{
-                plugin.api.post(m.path("disconnect"),Map.of("playerId",m.participants[side].id(),"reason",behavior.equals("forfeit")?"PLAYER_FORFEITED":"PLAYER_DISCONNECTED","eventId",event));
-                plugin.main(()->{m.pending=false;engine.broadcast(m,"finished",Map.of("winnerId",m.participants[1-side].id()));});
-            },()->m.pending=false);
+            engine.disconnect(m,side,behavior.equals("forfeit")?"PLAYER_FORFEITED":"PLAYER_DISCONNECTED");
             return;
         }
         if(m.bot==null||!m.bot.isValid()){engine.fail(m);return;}
-        if(GameModeRules.forMode(m.slot.mode()).lost(m.bot.getLocation())){engine.round(m,1-side);return;}
+        if(GameModeRules.forMode(m.slot.mode()).lost(m.bot.getLocation())){engine.sumoFall(m,side);return;}
         Player target=m.players[1-side];if(target==null||!target.isOnline())return;
         if(!behavior.equals("basic"))return;
         Vector delta=target.getLocation().toVector().subtract(m.bot.getLocation().toVector());
@@ -78,7 +75,7 @@ final class BotAdapter {
         }else if(distance<=2.6&&elapsed>=m.nextBotAttack){
             m.nextBotAttack=elapsed+900;
             if(m.slot.mode().equals("boxing")){
-                if(m.series.hit(side))engine.round(m,side);
+                boolean won=m.series.hit(side);engine.boxingScore(m);if(won)engine.round(m,side);
             }else if(m.slot.mode().equals("sumo")){
                 Vector push=delta.clone().setY(0);
                 if(push.lengthSquared()>.01)target.setVelocity(push.normalize().multiply(.55).setY(.28));
