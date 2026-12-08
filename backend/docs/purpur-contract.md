@@ -4,7 +4,7 @@ The Purpur plugin itself is not implemented here. All endpoints below are under 
 
 ## Provision
 
-Use SERVER_API_KEY (32+ bytes) only for POST /internal/v1/servers/register. Register once, persist the returned serverId and credential securely; the database stores only its SHA-256 digest. Each registration creates a new server. There is no credential rotation/revocation API.
+Use SERVER_API_KEY (32+ bytes) only for POST /internal/v1/servers/register. Register once, persist the returned serverId and credential securely; the database stores only its SHA-256 digest. Each registration creates a new server. There is no credential rotation/revocation HTTP API: an operator can permanently revoke a server credential through the audited local service method or the [transactional PostgreSQL procedure](security.md#revoke-a-game-server-credential). Provision a new server for rotation.
 
 ```sh
 BASE=http://127.0.0.1:8080
@@ -48,7 +48,7 @@ Only assigned server credentials can act on a match. Use actual Luminants player
 | /verify-permit | playerId, token | returns playerId, elyUuid, verified |
 | /disconnect | playerId, reason, eventId | FINISHED; awards technical win to opponent during PLAYING |
 
-Finish reasons NORMAL, PLAYER_DISCONNECTED, PLAYER_KICKED, PLAYER_FORFEITED. Disconnect accepts only the latter three. Generic events do not finalize matches or determine winners; round scores are not independently verified by the backend. Finish replay with the same winner and reason is idempotent by match state, not eventId. Conflicting winner/reason is 409. Disconnect uses the same match-state idempotency rules as finish. Generic events ignore the optional top-level playerId; data is only event metadata. Connection and generic event retries must preserve the same eventId, match, type and payload.
+Finish reasons NORMAL, PLAYER_DISCONNECTED, PLAYER_KICKED, PLAYER_FORFEITED. Disconnect accepts only the latter three. Generic events do not finalize matches or determine winners; round scores are not independently verified by the backend. Finish replay with the same winner and reason is idempotent by match state, not eventId. Conflicting winner/reason is 409. Disconnect uses the same match-state idempotency rules as finish. Generic events validate an optional top-level playerId against accepted participants; match.player_disconnected requires it. Data is only event metadata. A maximum of 128 game events per match is persisted; exact retries remain idempotent. Connection and generic event retries must preserve the same eventId, match, type and payload.
 
 Typical errors: 400 invalid JSON/arguments, 401 credentials, 403 wrong assigned server/player, 404 missing match, 409 state conflict, 429 rate limit, 503 storage/unavailable. See OpenAPI.
 
@@ -62,7 +62,7 @@ curl -fsS -X POST "$BASE/internal/v1/matches/$MATCH/verify-permit" \
   -d '{"playerId":"<platform player UUID>","token":"<one-time permit>"}'
 ```
 
-The returned elyUuid must equal the UUID of the actual Ely.by-authenticated Minecraft connection. Never trust a client-supplied UUID alone. Only then call player-connected. A failed token comparison consumes the stored permit; request a fresh one. The backend trusts the game server to enforce this check; player-connected itself does not prove permit consumption. The Minecraft transport for this exchange is not implemented. Use TLS and keep permits out of logs.
+The returned elyUuid must equal the UUID of the actual Ely.by-authenticated Minecraft connection. Never trust a client-supplied UUID alone. Only then call player-connected. An invalid token does not consume the valid permit. A valid token can be consumed only once. The backend trusts the game server to enforce this check; player-connected itself does not prove permit consumption. The Minecraft transport for this exchange is not implemented. Use TLS and keep permits out of logs.
 
 ## Local manual smoke test without Minecraft
 
@@ -77,9 +77,9 @@ HB=$(printf '%s' "$TB" | openssl dgst -sha256 -r | cut -d' ' -f1)
 docker compose -f deployments/compose.yaml exec -T postgres psql -U luminants -d luminants -v ON_ERROR_STOP=1 <<SQL
 INSERT INTO players(id,nickname) VALUES ('$A','SmokeA'),('$B','SmokeB');
 INSERT INTO auth_identities(player_id,provider,provider_user_id) VALUES ('$A','ely.by','$A'),('$B','ely.by','$B');
-INSERT INTO auth_sessions(player_id,token_hash,expires_at) VALUES
-('$A',decode('$HA','hex'),now()+interval '15 minutes'),
-('$B',decode('$HB','hex'),now()+interval '15 minutes');
+INSERT INTO auth_sessions(player_id,token_hash,expires_at,proof_expires_at) VALUES
+('$A',decode('$HA','hex'),now()+interval '15 minutes',now()+interval '24 hours'),
+('$B',decode('$HB','hex'),now()+interval '15 minutes',now()+interval '24 hours');
 SQL
 printf 'A=%s token=%s\nB=%s token=%s\n' "$A" "$TA" "$B" "$TB"
 ```
