@@ -1,0 +1,6 @@
+name: LuminantsArena
+prefix: Luminants Arena
+depend: [WorldEdit]
+version: 0.1.0
+main: org.luminants.colosseum.Colosseum
+api-version: '26.2'

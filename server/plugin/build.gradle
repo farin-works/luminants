@@ -1,0 +1,15 @@
+plugins { id 'java' }
+group = 'org.luminants'
+version = '0.1.0'
+java { sourceCompatibility = JavaVersion.VERSION_25; targetCompatibility = JavaVersion.VERSION_25 }
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    if (providers.gradleProperty('compilerVersion').isPresent()) {
+        javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(providers.gradleProperty('compilerVersion').get().toInteger()) }
+    }
+}
+dependencies { compileOnly files('deps/worldedit-bukkit-7.4.5.jar'); compileOnly fileTree('../libraries') { include '**/*.jar' }; testImplementation fileTree('../libraries') { include '**/*.jar' } }
+tasks.register('policyTest', JavaExec) { dependsOn testClasses; classpath = sourceSets.test.runtimeClasspath; mainClass = 'org.luminants.colosseum.PolicyTest' }
+check.dependsOn policyTest
+// PolicyTest is a dependency-free executable test suite, run by check.
+tasks.named('test') { enabled = false }

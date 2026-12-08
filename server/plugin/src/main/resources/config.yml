@@ -1,0 +1,39 @@
+backend: http://127.0.0.1:8080
+region: local
+address: 127.0.0.1:25565
+# Separate test-only arenas; enable before first registration for dev servers.
+test-slots: false
+slots:
+  sumo: 1
+  boxing: 1
+  vanilla_end_game: 1
+  uhc: 1
+  pot_nodebuff: 1
+maps:
+  sumo:
+    type: SCHEMATIC
+    source: sumo.schem
+    border: 140
+    # xSisyX Sumo Area: raw platform y22 -> world y80; both spawns have two air blocks.
+    spawn-1: {x: -3.5, y: 81, z: 0.5, yaw: -90}
+    spawn-2: {x: 4.5, y: 81, z: 0.5, yaw: 90}
+  boxing: {type: SUPERFLAT, border: 64}
+  vanilla_end_game: {type: SUPERFLAT, border: 64}
+  uhc: {type: SUPERFLAT, border: 64}
+  pot_nodebuff: {type: SUPERFLAT, border: 64}
+# WORLD_TEMPLATE: set type and source (relative directory containing level.dat).
+kits:
+  vanilla_end_game:
+    weapon: NETHERITE_SWORD
+    food: 16
+    armor: [NETHERITE_BOOTS, NETHERITE_LEGGINGS, NETHERITE_CHESTPLATE, NETHERITE_HELMET]
+  uhc:
+    weapon: DIAMOND_SWORD
+    food: 16
+    armor: [DIAMOND_BOOTS, DIAMOND_LEGGINGS, DIAMOND_CHESTPLATE, DIAMOND_HELMET]
+    golden-apples: 4
+  pot_nodebuff:
+    weapon: DIAMOND_SWORD
+    food: 16
+    armor: [DIAMOND_BOOTS, DIAMOND_LEGGINGS, DIAMOND_CHESTPLATE, DIAMOND_HELMET]
+    potions: 12
