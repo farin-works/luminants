@@ -2,10 +2,16 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/farin-works/luminants/backend/internal/netpolicy"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 // Config contains the server's externally supplied infrastructure and policy.
@@ -16,8 +22,11 @@ type Config struct {
 	HTTPAddr            string
 	AppEnv              string
 	SessionTTL          time.Duration
+	SessionProofTTL     time.Duration
 	ChallengeTTL        time.Duration
 	ServerAPIKey        string
+	MetricsToken        string
+	TrustedProxyCIDRs   []netip.Prefix
 	TopLimit            int
 	MatchAcceptTimeout  time.Duration
 	MatchJoinTimeout    time.Duration
@@ -63,6 +72,20 @@ func positiveInt(name, fallback string, min, max int) (int, error) {
 	return v, nil
 }
 
+// Reject obvious placeholder and repeated-character credentials. Operators
+// must still generate secrets with a cryptographic random generator.
+func strongSecret(value string) bool {
+	if len(value) < 32 || len(value) > 256 || strings.TrimSpace(value) != value {
+		return false
+	}
+	seen := map[byte]bool{}
+	for i := range len(value) {
+		seen[value[i]] = true
+	}
+	lower := strings.ToLower(value)
+	return len(seen) >= 8 && !strings.Contains(lower, "change-me") && !strings.Contains(lower, "changeme") && !strings.Contains(lower, "local-development-only") && !strings.Contains(lower, "replace-with")
+}
+
 func Load() (Config, error) {
 	c := Config{
 		DatabaseURL:     env("DATABASE_URL", os.Getenv("POSTGRES_DSN")),
@@ -70,6 +93,7 @@ func Load() (Config, error) {
 		HTTPAddr:        env("HTTP_ADDR", ":8080"),
 		AppEnv:          env("APP_ENV", "development"),
 		ServerAPIKey:    os.Getenv("SERVER_API_KEY"),
+		MetricsToken:    os.Getenv("METRICS_TOKEN"),
 		ElyBySessionURL: env("ELYBY_SESSION_URL", "https://authserver.ely.by"),
 	}
 	if c.DatabaseURL == "" {
@@ -78,12 +102,28 @@ func Load() (Config, error) {
 	if c.AppEnv != "development" && c.AppEnv != "test" && c.AppEnv != "production" {
 		return Config{}, fmt.Errorf("invalid APP_ENV")
 	}
-	if c.AppEnv == "production" && len(c.ServerAPIKey) < 32 {
-		return Config{}, fmt.Errorf("SERVER_API_KEY must be at least 32 bytes in production")
+	if c.AppEnv == "production" && !strongSecret(c.ServerAPIKey) {
+		return Config{}, fmt.Errorf("SERVER_API_KEY must be a non-default secret of at least 32 bytes in production")
+	}
+	if c.MetricsToken != "" && !strongSecret(c.MetricsToken) {
+		return Config{}, fmt.Errorf("METRICS_TOKEN must be a non-default secret of at least 32 bytes")
+	}
+	if c.MetricsToken != "" && c.MetricsToken == c.ServerAPIKey {
+		return Config{}, fmt.Errorf("METRICS_TOKEN must differ from SERVER_API_KEY")
+	}
+	var err error
+	c.TrustedProxyCIDRs, err = netpolicy.ParseTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		return Config{}, err
 	}
 	endpoint, err := url.Parse(c.ElyBySessionURL)
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return Config{}, fmt.Errorf("invalid ELYBY_SESSION_URL")
+	}
+	if c.AppEnv == "production" {
+		if err := productionStorage(c); err != nil {
+			return Config{}, err
+		}
 	}
 	if endpoint.Scheme != "https" && c.AppEnv == "production" {
 		return Config{}, fmt.Errorf("ELYBY_SESSION_URL requires HTTPS in production")
@@ -91,8 +131,17 @@ func Load() (Config, error) {
 	if c.SessionTTL, err = duration("SESSION_TTL", "15m"); err != nil {
 		return Config{}, err
 	}
+	if c.SessionProofTTL, err = duration("SESSION_PROOF_TTL", "24h"); err != nil {
+		return Config{}, err
+	}
+	if c.SessionTTL > c.SessionProofTTL || c.SessionProofTTL > 24*time.Hour || c.SessionTTL > time.Hour {
+		return Config{}, fmt.Errorf("session TTL must be at most 1h and proof TTL at most 24h, session TTL must not exceed proof TTL")
+	}
 	if c.ChallengeTTL, err = duration("AUTH_CHALLENGE_TTL", "30s"); err != nil {
 		return Config{}, err
+	}
+	if c.ChallengeTTL > 2*time.Minute {
+		return Config{}, fmt.Errorf("AUTH_CHALLENGE_TTL must be at most 2m")
 	}
 	if c.MatchAcceptTimeout, err = duration("MATCH_ACCEPT_TIMEOUT", "15s"); err != nil {
 		return Config{}, err
@@ -128,4 +177,35 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// Production credentials and server identity must be verified, not merely encrypted.
+func productionStorage(c Config) error {
+	u, err := url.Parse(c.DatabaseURL)
+	if err != nil || u.User == nil || u.Host == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Query().Get("sslmode") != "verify-full" {
+		return fmt.Errorf("production DATABASE_URL requires authenticated PostgreSQL with sslmode=verify-full")
+	}
+	pw, ok := u.User.Password()
+	if !ok || !strongSecret(pw) {
+		return fmt.Errorf("production database password must be a non-default secret")
+	}
+	db, err := pgxpool.ParseConfig(c.DatabaseURL)
+	if err != nil || db.ConnConfig.TLSConfig == nil || db.ConnConfig.TLSConfig.InsecureSkipVerify {
+		return fmt.Errorf("production PostgreSQL TLS verification required")
+	}
+	// pgx URL query parameters override userinfo. Check the password actually
+	// used for authentication, not only the one visible in the URL authority.
+	if !strongSecret(db.ConnConfig.Password) {
+		return fmt.Errorf("production effective PostgreSQL password must be a non-default secret")
+	}
+	for _, fallback := range db.ConnConfig.Fallbacks {
+		if fallback.TLSConfig == nil || fallback.TLSConfig.InsecureSkipVerify {
+			return fmt.Errorf("production PostgreSQL fallback must verify TLS")
+		}
+	}
+	r, err := redis.ParseURL(c.RedisURL)
+	if err != nil || r.TLSConfig == nil || r.TLSConfig.InsecureSkipVerify || !strongSecret(r.Password) {
+		return fmt.Errorf("production REDIS_URL requires rediss with verified TLS and a non-default password")
+	}
+	return nil
 }

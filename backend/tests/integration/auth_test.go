@@ -57,14 +57,16 @@ func database(t *testing.T) *pgxpool.Pool {
 	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	must(t, err)
 	t.Cleanup(db.Close)
-	migration, err := os.ReadFile("../../migrations/00001_initial.sql")
-	must(t, err)
-	up, _, ok := strings.Cut(string(migration), "-- +goose Down")
-	if !ok {
-		t.Fatal("missing migration down marker")
+	for _, name := range []string{"00001_initial.sql", "00003_session_proof.sql"} {
+		migration, err := os.ReadFile("../../migrations/" + name)
+		must(t, err)
+		up, _, ok := strings.Cut(string(migration), "-- +goose Down")
+		if !ok {
+			t.Fatalf("missing migration down marker: %s", name)
+		}
+		_, err = db.Exec(ctx, up)
+		must(t, err)
 	}
-	_, err = db.Exec(ctx, up)
-	must(t, err)
 	return db
 }
 func redisClient(t *testing.T) *redis.Client {
@@ -162,11 +164,15 @@ func TestIdentityAndPreferences(t *testing.T) {
 func TestSessionLifecycle(t *testing.T) {
 	db := database(t)
 	ctx := t.Context()
-	p, err := players.NewService(db).ResolveElyIdentity(ctx, uuid.New(), "Steve")
+	providerID := uuid.New()
+	p, err := players.NewService(db).ResolveElyIdentity(ctx, providerID, "Steve")
 	must(t, err)
-	svc := sessions.NewService(db, time.Hour)
+	svc := sessions.NewService(db, time.Hour, 2*time.Hour)
 	original, err := svc.Issue(ctx, p.ID)
 	must(t, err)
+	if !original.ProofExpiresAt.After(original.ExpiresAt) || original.ProofExpiresAt.Sub(original.ExpiresAt) < 59*time.Minute {
+		t.Fatalf("wrong proof deadline: %+v", original)
+	}
 	id, err := svc.Authenticate(ctx, original.Token)
 	must(t, err)
 	if id != p.ID {
@@ -201,6 +207,9 @@ func TestSessionLifecycle(t *testing.T) {
 	if successes != 1 || successor.Token == original.Token {
 		t.Fatal("refresh not single-use")
 	}
+	if !successor.ProofExpiresAt.Equal(original.ProofExpiresAt) {
+		t.Fatal("refresh silently extended the Ely.by proof deadline")
+	}
 	if _, err = svc.Authenticate(ctx, original.Token); !errors.Is(err, sessions.ErrUnauthorized) {
 		t.Fatalf("old token: %v", err)
 	}
@@ -209,8 +218,25 @@ func TestSessionLifecycle(t *testing.T) {
 	if id != p.ID {
 		t.Fatal("wrong successor owner")
 	}
+	if _, err := svc.Reproof(ctx, successor.Token, uuid.New()); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("foreign Ely.by identity reproof: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, successor.Token); err != nil {
+		t.Fatalf("rejected reproof consumed the original token: %v", err)
+	}
+	reproved, err := svc.Reproof(ctx, successor.Token, providerID)
+	must(t, err)
+	if !reproved.ProofExpiresAt.After(successor.ProofExpiresAt) || reproved.PlayerID != p.ID {
+		t.Fatalf("reproof did not renew owner proof deadline: %+v", reproved)
+	}
+	if _, err = svc.Authenticate(ctx, successor.Token); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("reproof did not revoke old token: %v", err)
+	}
+	successor = reproved
 	must(t, svc.Logout(ctx, successor.Token))
-	must(t, svc.Logout(ctx, successor.Token))
+	if err = svc.Logout(ctx, successor.Token); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("revoked token reused for logout: %v", err)
+	}
 	if _, err = svc.Refresh(ctx, successor.Token); !errors.Is(err, sessions.ErrUnauthorized) {
 		t.Fatalf("revoked refresh: %v", err)
 	}
@@ -228,6 +254,31 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 	if _, err = svc.Refresh(ctx, expired.Token); !errors.Is(err, sessions.ErrUnauthorized) {
 		t.Fatalf("expired refresh: %v", err)
+	}
+	proofExpired, err := svc.Issue(ctx, p.ID)
+	must(t, err)
+	hash = sha256.Sum256([]byte(proofExpired.Token))
+	_, err = db.Exec(ctx, "UPDATE auth_sessions SET proof_expires_at=now()-interval '1 second' WHERE token_hash=$1", hash[:])
+	must(t, err)
+	if _, err = svc.Authenticate(ctx, proofExpired.Token); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("accepted expired proof with unexpired bearer token: %v", err)
+	}
+	if _, err = svc.Refresh(ctx, proofExpired.Token); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("refreshed expired external proof: %v", err)
+	}
+	if _, err = svc.Reproof(ctx, proofExpired.Token, providerID); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("renewed expired session with unrelated proof: %v", err)
+	}
+	shortProof := sessions.NewService(db, 2*time.Hour, 30*time.Minute)
+	capped, err := shortProof.Issue(ctx, p.ID)
+	must(t, err)
+	if capped.ExpiresAt.After(capped.ProofExpiresAt) {
+		t.Fatal("session lifetime exceeds external proof lifetime")
+	}
+	capRefresh, err := shortProof.Refresh(ctx, capped.Token)
+	must(t, err)
+	if capRefresh.ExpiresAt.After(capped.ProofExpiresAt) || !capRefresh.ProofExpiresAt.Equal(capped.ProofExpiresAt) {
+		t.Fatal("refresh bypassed the proof deadline cap")
 	}
 	active, err := svc.Issue(ctx, p.ID)
 	must(t, err)
@@ -275,7 +326,7 @@ func TestChallengeProofLifecycle(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	p := players.NewService(db)
-	s := sessions.NewService(db, time.Hour)
+	s := sessions.NewService(db, time.Hour, 2*time.Hour)
 	svc := auth.NewService(r, p, s, auth.NewElyClient(server.URL, server.Client()), time.Minute)
 	challenge := func() auth.Challenge {
 		t.Helper()
@@ -353,13 +404,89 @@ func TestChallengeProofLifecycle(t *testing.T) {
 	}
 }
 
-func TestChallengeCreationRateLimit(t *testing.T) {
+func TestReproofChallengeCannotCrossPlayerIdentity(t *testing.T) {
+	if os.Getenv("REDIS_URL") == "" || os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL and REDIS_URL required")
+	}
+	db := database(t)
+	r := redisClient(t)
+	ctx := t.Context()
+	identity := uuid.New()
+	playerService := players.NewService(db)
+	ownerName := "P" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+	foreignName := "P" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+	owner, err := playerService.ResolveElyIdentity(ctx, identity, ownerName)
+	must(t, err)
+	sessionService := sessions.NewService(db, time.Hour, 2*time.Hour)
+	first, err := sessionService.Issue(ctx, owner.ID)
+	must(t, err)
+
+	var providerName atomic.Value
+	providerName.Store(ownerName)
+	var providerID atomic.Value
+	providerID.Store(identity.String())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"id": providerID.Load().(string), "name": providerName.Load().(string),
+		})
+	}))
+	t.Cleanup(server.Close)
+	svc := auth.NewService(r, playerService, sessionService, auth.NewElyClient(server.URL, server.Client()), time.Minute)
+	challenge := func(name string) auth.Challenge {
+		t.Helper()
+		c, err := svc.Challenge(ctx, name)
+		must(t, err)
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := r.Del(cleanup, "auth:challenge:"+c.ID, "auth:challenge:limit:"+strings.ToLower(name)).Err(); err != nil {
+				t.Error(err)
+			}
+		})
+		return c
+	}
+	c := challenge(ownerName)
+	reproved, err := svc.VerifyAndReproof(ctx, c.ID, first.Token)
+	must(t, err)
+	if reproved.ElyUUID != identity || reproved.Player.ID != owner.ID || reproved.Session.PlayerID != owner.ID {
+		t.Fatalf("reproof changed owner: %+v", reproved)
+	}
+	if !reproved.Session.ProofExpiresAt.After(first.ProofExpiresAt) {
+		t.Fatal("fresh proof did not renew deadline")
+	}
+	if _, err := svc.VerifyAndReproof(ctx, c.ID, reproved.Session.Token); !errors.Is(err, auth.ErrInvalidChallenge) {
+		t.Fatalf("reused successful proof: %v", err)
+	}
+	if _, err := sessionService.Authenticate(ctx, first.Token); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("reproof did not revoke previous session: %v", err)
+	}
+
+	providerName.Store(foreignName)
+	providerID.Store(uuid.NewString())
+	c = challenge(foreignName)
+	if _, err := svc.VerifyAndReproof(ctx, c.ID, reproved.Session.Token); !errors.Is(err, sessions.ErrUnauthorized) {
+		t.Fatalf("accepted foreign Ely.by proof: %v", err)
+	}
+	if _, err := svc.Verify(ctx, c.ID); !errors.Is(err, auth.ErrInvalidChallenge) {
+		t.Fatalf("foreign proof was reusable: %v", err)
+	}
+	if id, err := sessionService.Authenticate(ctx, reproved.Session.Token); err != nil || id != owner.ID {
+		t.Fatalf("foreign proof destroyed valid owner's session: id=%v err=%v", id, err)
+	}
+	var identities int
+	must(t, db.QueryRow(ctx, "SELECT count(*) FROM auth_identities").Scan(&identities))
+	if identities != 1 {
+		t.Fatalf("foreign proof created an account: identities=%d", identities)
+	}
+}
+
+func TestChallengeCreationDoesNotLockOutUsername(t *testing.T) {
 	r := redisClient(t)
 	ctx := t.Context()
 	name := "User" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
-	limitKey := "auth:challenge:limit:" + strings.ToLower(name)
 	service := auth.NewService(r, nil, nil, nil, time.Minute)
-	for range 5 {
+	for range 6 {
 		challenge, err := service.Challenge(ctx, name)
 		must(t, err)
 		t.Cleanup(func() {
@@ -368,12 +495,4 @@ func TestChallengeCreationRateLimit(t *testing.T) {
 			_ = r.Del(cleanup, "auth:challenge:"+challenge.ID).Err()
 		})
 	}
-	if _, err := service.Challenge(ctx, name); !errors.Is(err, auth.ErrRateLimited) {
-		t.Fatalf("unthrottled challenge: %v", err)
-	}
-	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = r.Del(cleanup, limitKey).Err()
-	})
 }

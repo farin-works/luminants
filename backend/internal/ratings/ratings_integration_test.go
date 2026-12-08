@@ -42,7 +42,7 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer conn.Close(cleanup)
+		defer func() { _ = conn.Close(cleanup) }()
 		if _, err := conn.Exec(cleanup, "DROP SCHEMA "+ident+" CASCADE"); err != nil {
 			t.Error(err)
 		}
@@ -58,7 +58,7 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 	}
 	defer pool.Close()
 	sqlDB := stdlib.OpenDB(*cfg.ConnConfig)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("../../migrations"))
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 		t.Fatalf("migration: %v", err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name<>'goose_db_version' AND table_type='BASE TABLE'", schema).Scan(&count); err != nil || count != 17 {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name<>'goose_db_version' AND table_type='BASE TABLE'", schema).Scan(&count); err != nil || count != 18 {
 		t.Fatalf("tables=%d, err=%v", count, err)
 	}
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM game_modes WHERE enabled").Scan(&count); err != nil || count != 5 {
@@ -102,7 +102,7 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if err := ratings.ApplyResult(ctx, tx, id, winner, policies...); err != nil {
 			return err
 		}

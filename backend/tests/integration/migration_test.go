@@ -20,14 +20,16 @@ func TestMigrationRollback(t *testing.T) {
 		}
 		return up, down
 	}
-	_, initialDown := read("00001_initial.sql")
-	up, integrityDown := read("00002_integrity.sql")
-	_, err := db.Exec(ctx, up)
-	must(t, err)
-	_, err = db.Exec(ctx, integrityDown)
-	must(t, err)
-	_, err = db.Exec(ctx, initialDown)
-	must(t, err)
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+		up, _ := read(name)
+		_, err := db.Exec(ctx, up)
+		must(t, err)
+	}
+	for _, name := range []string{"00005_server_credential_revocation.sql", "00004_match_queue_integrity.sql", "00002_integrity.sql", "00003_session_proof.sql", "00001_initial.sql"} {
+		_, down := read(name)
+		_, err := db.Exec(ctx, down)
+		must(t, err)
+	}
 	var remaining int
 	must(t, db.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='players'`).Scan(&remaining))
 	if remaining != 0 {

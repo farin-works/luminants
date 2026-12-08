@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/farin-works/luminants/backend/internal/players"
@@ -18,6 +17,10 @@ import (
 var ErrInvalidChallenge = errors.New("invalid or expired challenge")
 var ErrRateLimited = errors.New("too many Ely.by challenges")
 var ErrInvalidUsername = errors.New("invalid Minecraft username")
+
+const verificationTimeout = 10 * time.Second
+const providerTimeout = 5 * time.Second
+
 var usernamePattern = regexp.MustCompile("^[A-Za-z0-9_]{1,16}$")
 var challengePattern = regexp.MustCompile("^[0-9a-f]{40}$")
 
@@ -49,16 +52,9 @@ func (s *Service) Challenge(ctx context.Context, username string) (Challenge, er
 	if s.ttl <= 0 {
 		return Challenge{}, errors.New("invalid challenge TTL")
 	}
-	// Limit challenge creation across WebSocket connections. Redis makes this
-	// work with several backend instances and fail closed on Redis outages.
-	const limiter = `local count=redis.call('INCR',KEYS[1]); if count==1 then redis.call('PEXPIRE',KEYS[1],60000) end; return count`
-	attempts, err := s.redis.Eval(ctx, limiter, []string{"auth:challenge:limit:" + strings.ToLower(username)}).Int64()
-	if err != nil {
-		return Challenge{}, err
-	}
-	if attempts > 5 {
-		return Challenge{}, ErrRateLimited
-	}
+	// Caller admission is rate-limited by source IP at the transport boundary.
+	// A public username is not a suitable rate-limit key: unauthenticated
+	// requests could otherwise lock a victim out for the entire window.
 	for range 3 {
 		var b [20]byte
 		if _, err := rand.Read(b[:]); err != nil {
@@ -80,17 +76,9 @@ func (s *Service) Challenge(ctx context.Context, username string) (Challenge, er
 	return Challenge{}, errors.New("challenge collision")
 }
 func (s *Service) Verify(ctx context.Context, id string) (Result, error) {
-	if !challengePattern.MatchString(id) {
-		return Result{}, ErrInvalidChallenge
-	}
-	username, err := s.redis.GetDel(ctx, "auth:challenge:"+id).Result()
-	if errors.Is(err, redis.Nil) {
-		return Result{}, ErrInvalidChallenge
-	}
-	if err != nil {
-		return Result{}, err
-	}
-	profile, err := s.ely.HasJoined(ctx, username, id)
+	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
+	defer cancel()
+	profile, err := s.verifyProfile(ctx, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -103,4 +91,48 @@ func (s *Service) Verify(ctx context.Context, id string) (Result, error) {
 		return Result{}, err
 	}
 	return Result{Player: p, Session: token, ElyUUID: profile.ID}, nil
+}
+
+// VerifyAndReproof consumes a fresh, single-use Ely.by challenge and renews
+// proof for the holder of an existing valid Luminants session. The verified
+// provider identity must belong to the same player as the old session.
+// Callers must not accept a client-provided Ely.by UUID as proof.
+func (s *Service) VerifyAndReproof(ctx context.Context, id, token string) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
+	defer cancel()
+	playerID, err := s.sessions.Authenticate(ctx, token)
+	if err != nil {
+		return Result{}, err
+	}
+	p, err := s.players.Get(ctx, playerID)
+	if err != nil {
+		return Result{}, err
+	}
+	profile, err := s.verifyProfile(ctx, id)
+	if err != nil {
+		return Result{}, err
+	}
+	rotated, err := s.sessions.Reproof(ctx, token, profile.ID)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Player: p, Session: rotated, ElyUUID: profile.ID}, nil
+}
+
+// verifyProfile consumes a challenge before contacting Ely.by. Failed proofs
+// cannot be retried with the same challenge, even across concurrent requests.
+func (s *Service) verifyProfile(ctx context.Context, id string) (Profile, error) {
+	if !challengePattern.MatchString(id) {
+		return Profile{}, ErrInvalidChallenge
+	}
+	username, err := s.redis.GetDel(ctx, "auth:challenge:"+id).Result()
+	if errors.Is(err, redis.Nil) {
+		return Profile{}, ErrInvalidChallenge
+	}
+	if err != nil {
+		return Profile{}, err
+	}
+	providerCtx, cancel := context.WithTimeout(ctx, providerTimeout)
+	defer cancel()
+	return s.ely.HasJoined(providerCtx, username, id)
 }

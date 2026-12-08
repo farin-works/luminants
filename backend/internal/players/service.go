@@ -48,7 +48,11 @@ func (s *Service) ResolveElyIdentity(ctx context.Context, providerID uuid.UUID, 
 	if err != nil {
 		return Player{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ely.by:"+providerID.String()); err != nil {
 		return Player{}, err
 	}

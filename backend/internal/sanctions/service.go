@@ -27,11 +27,17 @@ func (s *Service) Apply(ctx context.Context, player uuid.UUID, kind, reason stri
 	if player == uuid.Nil || strings.TrimSpace(kind) == "" || len(kind) > 64 || len(reason) > 2048 || (until != nil && !until.After(time.Now())) {
 		return uuid.Nil, ErrInvalid
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
 		return uuid.Nil, e
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer func() {
+		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 	var locked uuid.UUID
 	if e = tx.QueryRow(ctx, "SELECT id FROM players WHERE id=$1 FOR UPDATE", player).Scan(&locked); e != nil {
 		return uuid.Nil, e
@@ -54,11 +60,17 @@ func (s *Service) Apply(ctx context.Context, player uuid.UUID, kind, reason stri
 
 // Revoke removes a sanction without reactivating previously revoked sessions.
 func (s *Service) Revoke(ctx context.Context, id uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
 		return e
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer func() {
+		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 	var player uuid.UUID
 	e = tx.QueryRow(ctx, "UPDATE player_sanctions SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING player_id", id).Scan(&player)
 	if errors.Is(e, pgx.ErrNoRows) {

@@ -2,9 +2,10 @@ package matchmaking
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/farin-works/luminants/backend/internal/matches"
@@ -57,8 +58,23 @@ const entries = "luminants:{queue}:entries"
 const ordered = "luminants:{queue}:ordered"
 const claims = "luminants:{queue}:claims"
 const expiry = "luminants:{queue}:expiry"
+const playerGroups = "luminants:{queue}:player-groups"
+const groupSchedule = "luminants:{queue}:group-schedule"
+const groupCursors = "luminants:{queue}:group-cursors"
+const groupSequence = "luminants:{queue}:group-sequence"
+const queueWindow = 128
+const matchAttemptBudget = 8
 
-func keys() []string { return []string{entries, ordered, claims, expiry} }
+func keys() []string {
+	return []string{entries, ordered, claims, expiry, playerGroups, groupSchedule, groupCursors, groupSequence}
+}
+
+func groupKey(v Entry) string {
+	// JSON keeps the fields unambiguous, even when a region contains a separator.
+	data, _ := json.Marshal([3]string{v.SeasonID.String(), v.ModeID, v.Region})
+	h := sha256.Sum256(data)
+	return "luminants:{queue}:group:" + hex.EncodeToString(h[:])
+}
 
 // Redis TIME is used for leases and expiry across backend instances.
 const luaHelpers = `
@@ -69,6 +85,15 @@ local function locked(id)
  return old and tonumber(string.match(old,'^%d+'))>now
 end
 local function remove(id)
+	local group=redis.call('HGET',KEYS[5],id)
+	if group then
+	 redis.call('ZREM',group,id)
+	 if redis.call('ZCARD',group)==0 then
+	  redis.call('ZREM',KEYS[6],group)
+	  redis.call('HDEL',KEYS[7],group)
+	 end
+	 redis.call('HDEL',KEYS[5],id)
+	end
  redis.call('HDEL',KEYS[1],id)
  redis.call('ZREM',KEYS[2],id)
  redis.call('HDEL',KEYS[3],id)
@@ -88,6 +113,9 @@ remove(id)
 redis.call('HSET',KEYS[1],id,ARGV[2])
 redis.call('ZADD',KEYS[2],now,id)
 redis.call('ZADD',KEYS[4],now+tonumber(ARGV[3]),id)
+redis.call('HSET',KEYS[5],id,ARGV[4])
+redis.call('ZADD',ARGV[4],now,id)
+redis.call('ZADD',KEYS[6],'NX',0,ARGV[4])
 return 1
 `)
 var leaveScript = redis.NewScript(luaHelpers + `
@@ -104,6 +132,10 @@ var removeIfScript = redis.NewScript(luaHelpers + `
 if redis.call('HGET',KEYS[1],ARGV[1])==ARGV[2] and not locked(ARGV[1]) then remove(ARGV[1]) end
 return 1
 `)
+var removeMissingScript = redis.NewScript(luaHelpers + `
+if redis.call('HEXISTS',KEYS[1],ARGV[1])==0 and not locked(ARGV[1]) then remove(ARGV[1]) end
+return 1
+`)
 var pruneScript = redis.NewScript(luaHelpers + `
 local ids=redis.call('ZRANGEBYSCORE',KEYS[4],'-inf',now,'LIMIT',0,500)
 for _,id in ipairs(ids) do
@@ -112,7 +144,7 @@ end
 return #ids
 `)
 
-const eligibility = `SELECT s.id,COALESCE(r.elo,$3::integer) FROM players p CROSS JOIN game_modes g CROSS JOIN seasons s LEFT JOIN player_ratings r ON r.player_id=p.id AND r.mode_id=g.id AND r.season_id=s.id WHERE p.id=$1 AND p.account_status='ACTIVE' AND g.id=$2 AND g.enabled AND s.status='ACTIVE' AND NOT EXISTS(SELECT 1 FROM player_sanctions WHERE player_id=p.id AND revoked_at IS NULL AND start_at<=now() AND (end_at IS NULL OR end_at>now())) AND NOT EXISTS(SELECT 1 FROM match_participants mp JOIN matches m ON m.id=mp.match_id WHERE mp.player_id=p.id AND m.status IN ('CREATED','AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING'))`
+const eligibility = `SELECT s.id,COALESCE(r.elo,$3::integer) FROM players p CROSS JOIN game_modes g CROSS JOIN seasons s LEFT JOIN player_ratings r ON r.player_id=p.id AND r.mode_id=g.id AND r.season_id=s.id WHERE p.id=$1 AND p.account_status='ACTIVE' AND g.id=$2 AND g.enabled AND s.status='ACTIVE' AND s.starts_at<=now() AND (s.ends_at IS NULL OR s.ends_at>now()) AND NOT EXISTS(SELECT 1 FROM player_sanctions WHERE player_id=p.id AND revoked_at IS NULL AND start_at<=now() AND (end_at IS NULL OR end_at>now())) AND NOT EXISTS(SELECT 1 FROM match_participants mp JOIN matches m ON m.id=mp.match_id WHERE mp.player_id=p.id AND m.status IN ('CREATED','AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING'))`
 
 func (s *Service) eligible(ctx context.Context, player uuid.UUID, mode string) (uuid.UUID, int, error) {
 	var season uuid.UUID
@@ -125,7 +157,7 @@ func (s *Service) eligible(ctx context.Context, player uuid.UUID, mode string) (
 }
 func (s *Service) Join(ctx context.Context, player uuid.UUID, mode, region string) (Entry, error) {
 	v := Entry{PlayerID: player, ModeID: mode, Region: region, JoinedAt: time.Now().UTC(), Ticket: uuid.New()}
-	if player == uuid.Nil || mode == "" || region == "" {
+	if player == uuid.Nil || mode == "" || len(mode) > 64 || region == "" || len(region) > 64 {
 		return v, ErrIneligible
 	}
 	// Clear an already consumed ticket before evaluating a new queue request.
@@ -150,7 +182,7 @@ func (s *Service) Join(ctx context.Context, player uuid.UUID, mode, region strin
 	if e != nil {
 		return v, e
 	}
-	n, e := joinScript.Run(ctx, s.r, keys(), player.String(), string(data), s.ttl.Milliseconds()).Int()
+	n, e := joinScript.Run(ctx, s.r, keys(), player.String(), string(data), s.ttl.Milliseconds(), groupKey(v)).Int()
 	if e != nil {
 		return v, e
 	}
@@ -181,7 +213,7 @@ func (s *Service) valid(ctx context.Context, v Entry) (bool, error) {
 		return false, nil
 	}
 	var consumed bool
-	e = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM match_events WHERE event_type='MATCH_QUEUE_TICKETS' AND (payload->>'ticketA'=$1 OR payload->>'ticketB'=$1))`, v.Ticket.String()).Scan(&consumed)
+	e = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM consumed_queue_tickets WHERE ticket=$1)`, v.Ticket).Scan(&consumed)
 	return !consumed, e
 }
 func (s *Service) Status(ctx context.Context, player uuid.UUID) (*Entry, error) {
@@ -250,90 +282,172 @@ end
 return 1
 `)
 
+// Schedule groups oldest-unchecked-first. Each invocation reads at most one
+// bounded, overlapping window in one season/mode/region group. This lets a
+// sparsely populated mode match even among thousands of unrelated tickets.
+var scanGroupScript = redis.NewScript(luaHelpers + `
+local first=redis.call('ZRANGE',KEYS[6],0,0)
+if #first==0 then return {} end
+local group=first[1]
+local count=redis.call('ZCARD',group)
+if count==0 then
+ redis.call('ZREM',KEYS[6],group)
+ redis.call('HDEL',KEYS[7],group)
+ return {}
+end
+-- Redis TIME is millisecond-granular; use a monotonic sequence for fair ties.
+redis.call('ZADD',KEYS[6],redis.call('INCR',KEYS[8]),group)
+local window=tonumber(ARGV[1])
+local offset=(tonumber(redis.call('HGET',KEYS[7],group)) or 0)%count
+local ids=redis.call('ZRANGE',group,offset,offset+window-1)
+if #ids<window then
+ local rest=redis.call('ZRANGE',group,0,window-#ids-1)
+ for _,id in ipairs(rest) do
+  if #ids>=count then break end
+  table.insert(ids,id)
+ end
+end
+redis.call('HSET',KEYS[7],group,(offset+math.max(1,math.floor(window/2)))%count)
+return ids
+`)
+
 type candidate struct {
 	entry Entry
 	raw   string
+}
+
+func orderedPair(a, b uuid.UUID) [2]uuid.UUID {
+	if a.String() > b.String() {
+		a, b = b, a
+	}
+	return [2]uuid.UUID{a, b}
+}
+
+// Fetch recent opponents once per bounded group window. CreateQueued also
+// rechecks the cooldown under its player locks before committing a match.
+func (s *Service) recentPairs(ctx context.Context, group []candidate) (map[[2]uuid.UUID]bool, error) {
+	blocked := make(map[[2]uuid.UUID]bool)
+	if s.rematchCooldown <= 0 || len(group) < 2 {
+		return blocked, nil
+	}
+	ids := make([]uuid.UUID, 0, len(group))
+	for _, c := range group {
+		ids = append(ids, c.entry.PlayerID)
+	}
+	rows, err := s.db.Query(ctx, `SELECT a.player_id,b.player_id FROM matches m
+JOIN game_servers g ON g.id=m.game_server_id
+JOIN match_participants a ON a.match_id=m.id
+JOIN match_participants b ON b.match_id=m.id AND a.player_id<b.player_id
+WHERE m.mode_id=$1 AND g.region=$2 AND m.status='FINISHED'
+AND m.finished_at>clock_timestamp()-$3*interval '1 second'
+AND a.player_id=ANY($4::uuid[]) AND b.player_id=ANY($4::uuid[])`,
+		group[0].entry.ModeID, group[0].entry.Region, s.rematchCooldown.Seconds(), ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a, b uuid.UUID
+		if err := rows.Scan(&a, &b); err != nil {
+			return nil, err
+		}
+		blocked[orderedPair(a, b)] = true
+	}
+	return blocked, rows.Err()
 }
 
 func (s *Service) MatchOnce(ctx context.Context) (*matches.Match, error) {
 	if e := pruneScript.Run(ctx, s.r, keys()).Err(); e != nil {
 		return nil, e
 	}
-	// Group compatible entries by season/mode/region, retaining oldest-first order.
-	// Snapshot size is bounded by the number of players currently queued.
-	ids, e := s.r.ZRange(ctx, ordered, 0, -1).Result()
+	ids, e := scanGroupScript.Run(ctx, s.r, keys(), queueWindow).StringSlice()
 	if e != nil {
 		return nil, e
 	}
-	candidates := map[string][]candidate{}
-	now := time.Now()
-	for start := 0; start < len(ids); start += 200 {
-		end := min(start+200, len(ids))
-		batch := ids[start:end]
-		values, e := s.r.HMGet(ctx, entries, batch...).Result()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	values, e := s.r.HMGet(ctx, entries, ids...).Result()
+	if e != nil {
+		return nil, e
+	}
+	candidates := make([]candidate, 0, len(ids))
+	for i, value := range values {
+		raw, ok := value.(string)
+		if !ok {
+			if e := removeMissingScript.Run(ctx, s.r, keys(), ids[i]).Err(); e != nil {
+				return nil, e
+			}
+			continue
+		}
+		var a Entry
+		if e := json.Unmarshal([]byte(raw), &a); e != nil {
+			return nil, e
+		}
+		valid, e := s.valid(ctx, a)
 		if e != nil {
 			return nil, e
 		}
-		for i, value := range values {
-			raw, ok := value.(string)
-			if !ok {
-				continue
-			}
-			var a Entry
-			if e = json.Unmarshal([]byte(raw), &a); e != nil {
+		if !valid {
+			if e := removeIfScript.Run(ctx, s.r, keys(), ids[i], raw).Err(); e != nil {
 				return nil, e
 			}
-			valid, e := s.valid(ctx, a)
-			if e != nil {
-				return nil, e
+			continue
+		}
+		candidates = append(candidates, candidate{a, raw})
+	}
+	blocked, e := s.recentPairs(ctx, candidates)
+	if e != nil {
+		return nil, e
+	}
+	if len(candidates) > 1 {
+		available, e := s.m.Available(ctx, candidates[0].entry.ModeID, candidates[0].entry.Region)
+		if e != nil {
+			return nil, e
+		}
+		if !available {
+			return nil, nil
+		}
+	}
+	now := time.Now()
+	attempts := 0
+	for i, a := range candidates {
+		for j := 0; j < i; j++ {
+			b := candidates[j]
+			if !compatible(b.entry, a.entry, now) || blocked[orderedPair(b.entry.PlayerID, a.entry.PlayerID)] {
+				continue
 			}
-			if !valid {
-				if e = removeIfScript.Run(ctx, s.r, keys(), batch[i], raw).Err(); e != nil {
-					return nil, e
+			token, err := claimScript.Run(ctx, s.r, keys(), b.entry.PlayerID.String(), a.entry.PlayerID.String(), b.raw, a.raw, uuid.NewString()).Text()
+			if err != nil {
+				return nil, err
+			}
+			if token == "" {
+				continue
+			}
+			attempts++
+			attemptCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+			m, err := s.m.CreateQueued(attemptCtx, a.entry.ModeID, a.entry.SeasonID, b.entry.PlayerID, a.entry.PlayerID, a.entry.Region, b.entry.Ticket, a.entry.Ticket, s.rematchCooldown)
+			stop()
+			done := "0"
+			if err == nil {
+				done = "1"
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			cleanupErr := completeScript.Run(cleanupCtx, s.r, keys(), b.entry.PlayerID.String(), a.entry.PlayerID.String(), token, done).Err()
+			cancel()
+			if cleanupErr != nil {
+				return nil, errors.Join(err, cleanupErr)
+			}
+			if errors.Is(err, matches.ErrNoArena) || errors.Is(err, matches.ErrConflict) || errors.Is(err, matches.ErrForbidden) || errors.Is(err, pgx.ErrNoRows) {
+				if attempts >= matchAttemptBudget {
+					return nil, nil
 				}
 				continue
 			}
-			group := fmt.Sprintf("%s/%q/%q", a.SeasonID, a.ModeID, a.Region)
-			for _, b := range candidates[group] {
-				if !compatible(b.entry, a, now) {
-					continue
-				}
-				recent, e := s.m.RecentOpponent(ctx, a.ModeID, a.Region, b.entry.PlayerID, a.PlayerID, s.rematchCooldown)
-				if e != nil {
-					return nil, e
-				}
-				if recent {
-					continue
-				}
-				token, e := claimScript.Run(ctx, s.r, keys(), b.entry.PlayerID.String(), a.PlayerID.String(), b.raw, raw, uuid.NewString()).Text()
-				if e != nil {
-					return nil, e
-				}
-				if token == "" {
-					continue
-				}
-				attemptCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-				m, e := s.m.CreateQueued(attemptCtx, a.ModeID, a.SeasonID, b.entry.PlayerID, a.PlayerID, a.Region, b.entry.Ticket, a.Ticket, s.rematchCooldown)
-				stop()
-				done := "0"
-				if e == nil {
-					done = "1"
-				}
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				ce := completeScript.Run(cleanupCtx, s.r, keys(), b.entry.PlayerID.String(), a.PlayerID.String(), token, done).Err()
-				cancel()
-				if ce != nil {
-					return nil, errors.Join(e, ce)
-				}
-				if errors.Is(e, matches.ErrNoArena) || errors.Is(e, matches.ErrConflict) || errors.Is(e, matches.ErrForbidden) || errors.Is(e, pgx.ErrNoRows) {
-					continue
-				}
-				if e != nil {
-					return nil, e
-				}
-				return &m, nil
+			if err != nil {
+				return nil, err
 			}
-			candidates[group] = append(candidates[group], candidate{a, raw})
+			return &m, nil
 		}
 	}
 	return nil, nil

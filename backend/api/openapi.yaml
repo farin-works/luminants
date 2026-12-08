@@ -57,7 +57,9 @@ paths:
     get:
       summary: Prometheus metrics
       operationId: prometheus_metrics
-      security: []
+      security:
+      - {}
+      - metricsToken: []
       responses:
         '200':
           description: Success
@@ -67,7 +69,7 @@ paths:
                 type: string
       description: Process-local Prometheus counters luminants_http_requests_total
         and luminants_http_errors_total (HTTP responses with status >=400); no per-status
-        labels or WebSocket message error count.
+        labels or WebSocket message error count. Production requires a distinct metrics token; disabled if not configured.
   /v1/modes:
     get:
       summary: List modes
@@ -381,7 +383,7 @@ paths:
         schema:
           type: integer
           minimum: 0
-          maximum: 1000000
+          maximum: 10000
           default: 0
   /v1/leaderboards/{mode}:
     get:
@@ -1446,6 +1448,10 @@ paths:
                 $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: Optional independent METRICS_TOKEN for production metrics
     playerSession:
       type: http
       scheme: bearer
@@ -1688,10 +1694,12 @@ components:
         token: *id003
         player_id: *id001
         expires_at: *id008
+        proof_expires_at: *id008
       required:
       - token
       - player_id
       - expires_at
+      - proof_expires_at
     Permit:
       type: object
       properties:

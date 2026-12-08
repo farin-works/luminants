@@ -126,8 +126,19 @@ type Rating struct {
 	Tier          Tier      `json:"tier"`
 }
 
+func checkedInt32(value int) (int32, error) {
+	if value < math.MinInt32 || value > math.MaxInt32 {
+		return 0, fmt.Errorf("rating value out of range")
+	}
+	return int32(value), nil
+}
+
 func (s *Service) Get(ctx context.Context, playerID uuid.UUID, modeID string, seasonID uuid.UUID, topLimit int) (Rating, error) {
-	row, err := s.queries.GetRatingView(ctx, db.GetRatingViewParams{PlayerID: playerID, ModeID: modeID, SeasonID: seasonID, InitialElo: int32(s.policy.InitialElo)})
+	initial, err := checkedInt32(s.policy.InitialElo)
+	if err != nil {
+		return Rating{}, err
+	}
+	row, err := s.queries.GetRatingView(ctx, db.GetRatingViewParams{PlayerID: playerID, ModeID: modeID, SeasonID: seasonID, InitialElo: initial})
 	if err != nil {
 		return Rating{}, err
 	}
@@ -160,9 +171,13 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, matchID, winnerID uuid.UUID, po
 	if len(ids) != 2 || (winnerID != ids[0] && winnerID != ids[1]) {
 		return fmt.Errorf("invalid duel result")
 	}
+	initial, err := checkedInt32(policy.InitialElo)
+	if err != nil {
+		return err
+	}
 	var before [2]int
 	for i, id := range ids {
-		if err := q.EnsurePlayerRating(ctx, db.EnsurePlayerRatingParams{PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID, Elo: int32(policy.InitialElo)}); err != nil {
+		if err := q.EnsurePlayerRating(ctx, db.EnsurePlayerRatingParams{PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID, Elo: initial}); err != nil {
 			return err
 		}
 		elo, err := q.LockPlayerRating(ctx, db.LockPlayerRatingParams{PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID})
@@ -178,8 +193,20 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, matchID, winnerID uuid.UUID, po
 	var after [2]int
 	after[w], after[l] = CalculateWithPolicy(before[w], before[l], policy.DefaultK, policy.HighK, policy.HighThreshold)
 	for i, id := range ids {
-		if after[i] > math.MaxInt32 {
-			return fmt.Errorf("rating overflow")
+		if after[i] < 0 {
+			return fmt.Errorf("negative rating")
+		}
+		after32, err := checkedInt32(after[i])
+		if err != nil {
+			return err
+		}
+		before32, err := checkedInt32(before[i])
+		if err != nil {
+			return err
+		}
+		delta32, err := checkedInt32(after[i] - before[i])
+		if err != nil {
+			return err
 		}
 		win, loss := int32(0), int32(1)
 		result := "LOSS"
@@ -187,21 +214,21 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, matchID, winnerID uuid.UUID, po
 			win, loss = 1, 0
 			result = "WIN"
 		}
-		n, err := q.UpdatePlayerRating(ctx, db.UpdatePlayerRatingParams{Elo: int32(after[i]), Win: win, Loss: loss, PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID})
+		n, err := q.UpdatePlayerRating(ctx, db.UpdatePlayerRatingParams{Elo: after32, Win: win, Loss: loss, PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
 			return fmt.Errorf("rating row missing")
 		}
-		n, err = q.UpdateParticipantRating(ctx, db.UpdateParticipantRatingParams{Result: pgtype.Text{String: result, Valid: true}, EloBefore: pgtype.Int4{Int32: int32(before[i]), Valid: true}, EloAfter: pgtype.Int4{Int32: int32(after[i]), Valid: true}, MatchID: matchID, PlayerID: id})
+		n, err = q.UpdateParticipantRating(ctx, db.UpdateParticipantRatingParams{Result: pgtype.Text{String: result, Valid: true}, EloBefore: pgtype.Int4{Int32: before32, Valid: true}, EloAfter: pgtype.Int4{Int32: after32, Valid: true}, MatchID: matchID, PlayerID: id})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
 			return fmt.Errorf("participant row missing")
 		}
-		if err := q.InsertRatingTransaction(ctx, db.InsertRatingTransactionParams{MatchID: matchID, PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID, EloBefore: int32(before[i]), EloAfter: int32(after[i]), Delta: int32(after[i] - before[i])}); err != nil {
+		if err := q.InsertRatingTransaction(ctx, db.InsertRatingTransactionParams{MatchID: matchID, PlayerID: id, ModeID: match.ModeID, SeasonID: match.SeasonID, EloBefore: before32, EloAfter: after32, Delta: delta32}); err != nil {
 			return err
 		}
 	}
