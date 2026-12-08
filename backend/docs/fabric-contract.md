@@ -55,7 +55,7 @@ queue.joined data: playerId, modeId, region, seasonId, elo, joinedAt, ticket (UU
 
 Example snapshot:
 ```json
-{"v":1,"eventId":"066fdb08-d267-41a0-bdbf-cec76b6cf945","requestId":"s1","type":"session.snapshot","timestamp":"2026-11-30T05:00:00Z","data":{"playerId":"11111111-1111-4111-8111-111111111111","queue":null,"match":{"matchId":"22222222-2222-4222-8222-222222222222","modeId":"sumo","status":"AWAITING_ACCEPTANCE","serverId":"33333333-3333-4333-8333-333333333333","acceptDeadline":"2026-11-30T05:00:15Z"},"state":"LOBBY_READY"}}
+{"v":1,"eventId":"066fdb08-d267-41a0-bdbf-cec76b6cf945","requestId":"s1","type":"session.snapshot","timestamp":"2026-11-30T05:00:00Z","data":{"playerId":"11111111-1111-4111-8111-111111111111","queue":null,"match":{"matchId":"22222222-2222-4222-8222-222222222222","modeId":"sumo","status":"AWAITING_ACCEPTANCE","serverId":"33333333-3333-4333-8333-333333333333","acceptDeadline":"2026-11-30T05:00:15Z","selfAccepted":false},"state":"LOBBY_READY"}}
 ```
 
 state is currently always LOBBY_READY; derive UI state from queue and match. match is null when no active match. Snapshot does not contain server address or arena ID.

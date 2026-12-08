@@ -393,7 +393,10 @@ func (p *peer) snapshot(ctx context.Context, requestID string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := p.gate.DB.Query(ctx, `SELECT m.id,m.status,m.mode_id,m.game_server_id,m.accept_deadline FROM matches m JOIN match_participants p ON p.match_id=m.id WHERE p.player_id=$1 AND m.status IN ('CREATED','AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING') ORDER BY m.created_at DESC LIMIT 1`, id)
+	rows, err := p.gate.DB.Query(ctx, `SELECT m.id,m.status,m.mode_id,m.game_server_id,m.accept_deadline,p.accepted_at IS NOT NULL
+	FROM matches m JOIN match_participants p ON p.match_id=m.id
+	WHERE p.player_id=$1 AND m.status IN ('CREATED','AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING')
+	ORDER BY m.created_at DESC LIMIT 1`, id)
 	if err != nil {
 		return err
 	}
@@ -403,11 +406,12 @@ func (p *peer) snapshot(ctx context.Context, requestID string) error {
 		var status, mode string
 		var server *uuid.UUID
 		var deadline *time.Time
-		if err := rows.Scan(&matchID, &status, &mode, &server, &deadline); err != nil {
+		var selfAccepted bool
+		if err := rows.Scan(&matchID, &status, &mode, &server, &deadline, &selfAccepted); err != nil {
 			rows.Close()
 			return err
 		}
-		match = map[string]any{"matchId": matchID, "status": status, "modeId": mode, "serverId": server, "acceptDeadline": deadline}
+		match = map[string]any{"matchId": matchID, "status": status, "modeId": mode, "serverId": server, "acceptDeadline": deadline, "selfAccepted": selfAccepted}
 	}
 	err = rows.Err()
 	rows.Close()

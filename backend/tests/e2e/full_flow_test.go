@@ -316,7 +316,14 @@ func TestFullFlow(t *testing.T) {
 	}
 	for _, p := range []playerSession{a, b} {
 		p.ws.send("match.accept", map[string]string{"matchId": found.ID.String()})
-		p.ws.receive("session.snapshot")
+		snapshot := p.ws.receive("session.snapshot")
+		var resumed struct {
+			SelfAccepted bool `json:"selfAccepted"`
+		}
+		require(t, json.Unmarshal(snapshot["match"], &resumed))
+		if !resumed.SelfAccepted {
+			t.Fatal("accepted match lost selfAccepted on snapshot")
+		}
 	}
 	for _, p := range []playerSession{a, b} {
 		path := "/v1/matches/" + found.ID.String() + "/connect-permit"
