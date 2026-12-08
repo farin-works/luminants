@@ -35,12 +35,13 @@ type Match struct {
 	FinishReason   *string    `json:"finishReason,omitempty"`
 	AcceptDeadline *time.Time `json:"acceptDeadline,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
+	Scope          string     `json:"scope"`
 }
 
-const fields = "m.id,m.mode_id,m.season_id,m.status,m.game_server_id,m.winner_id,m.finish_reason,m.accept_deadline,m.created_at"
+const fields = "m.id,m.mode_id,m.season_id,m.status,m.game_server_id,m.winner_id,m.finish_reason,m.accept_deadline,m.created_at,m.scope"
 
 func scan(row pgx.Row) (m Match, err error) {
-	err = row.Scan(&m.ID, &m.ModeID, &m.SeasonID, &m.Status, &m.ServerID, &m.WinnerID, &m.FinishReason, &m.AcceptDeadline, &m.CreatedAt)
+	err = row.Scan(&m.ID, &m.ModeID, &m.SeasonID, &m.Status, &m.ServerID, &m.WinnerID, &m.FinishReason, &m.AcceptDeadline, &m.CreatedAt, &m.Scope)
 	return
 }
 func (s *Service) transact(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -69,7 +70,14 @@ func event(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind string) error {
 	return e
 }
 func (s *Service) Create(ctx context.Context, mode string, season, a, b uuid.UUID, region string) (Match, error) {
-	return s.create(ctx, mode, season, a, b, region, uuid.Nil, uuid.Nil, 0)
+	return s.create(ctx, mode, season, a, b, region, uuid.Nil, uuid.Nil, 0, "RANKED")
+}
+
+// CreateTest follows the same authoritative assignment/acceptance pipeline as
+// rated matches but reserves only dedicated test arenas and skips Elo.
+// Caller must be a trusted, locally authenticated development service.
+func (s *Service) CreateTest(ctx context.Context, mode string, season, real, synthetic uuid.UUID, region string) (Match, error) {
+	return s.create(ctx, mode, season, real, synthetic, region, uuid.Nil, uuid.Nil, 0, "TEST")
 }
 
 // CreateQueued durably consumes queue tickets in the same transaction as match creation.
@@ -81,29 +89,53 @@ func (s *Service) CreateQueued(ctx context.Context, mode string, season, a, b uu
 	if len(cooldown) > 0 {
 		wait = cooldown[0]
 	}
-	return s.create(ctx, mode, season, a, b, region, ticketA, ticketB, wait)
+	return s.create(ctx, mode, season, a, b, region, ticketA, ticketB, wait, "RANKED")
 }
-func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUID, region string, ticketA, ticketB uuid.UUID, cooldown time.Duration) (m Match, e error) {
+func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUID, region string, ticketA, ticketB uuid.UUID, cooldown time.Duration, scope string) (m Match, e error) {
 	if a == b || a == uuid.Nil || b == uuid.Nil {
+		return m, ErrConflict
+	}
+	if scope != "RANKED" && scope != "TEST" {
 		return m, ErrConflict
 	}
 	e = s.transact(ctx, func(tx pgx.Tx) error {
 		// Stable player locks serialize all match creation across queues and processes.
-		rows, e := tx.Query(ctx, "SELECT id FROM players WHERE id IN ($1,$2) AND account_status='ACTIVE' ORDER BY id FOR UPDATE", a, b)
+		rows, e := tx.Query(ctx, "SELECT id,is_synthetic FROM players WHERE id IN ($1,$2) AND account_status='ACTIVE' ORDER BY id FOR UPDATE", a, b)
 		if e != nil {
 			return e
 		}
 		count := 0
+		syntheticCount := 0
 		for rows.Next() {
+			var id uuid.UUID
+			var synthetic bool
+			if e = rows.Scan(&id, &synthetic); e != nil {
+				rows.Close()
+				return e
+			}
 			count++
+			if synthetic {
+				syntheticCount++
+			}
 		}
 		e = rows.Err()
 		rows.Close()
 		if e != nil {
 			return e
 		}
-		if count != 2 {
+		if count != 2 || (scope == "RANKED" && syntheticCount != 0) || (scope == "TEST" && syntheticCount != 1) {
 			return ErrForbidden
+		}
+		if scope == "TEST" {
+			var valid bool
+			e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dev_test_bots
+				WHERE player_id=$1 AND mode_id=$2 AND region=$3 AND expires_at>now())`, b, mode, region).Scan(&valid)
+			if e != nil {
+				return e
+			}
+			if !valid {
+				return ErrForbidden
+			}
 		}
 		if ticketA != uuid.Nil {
 			var used bool
@@ -133,7 +165,7 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 			}
 		}
 		var id uuid.UUID
-		e = tx.QueryRow(ctx, `INSERT INTO matches(mode_id,season_id,status,accept_deadline) SELECT g.id,s.id,'AWAITING_ACCEPTANCE',now()+$3*interval '1 second' FROM game_modes g CROSS JOIN seasons s WHERE g.id=$1 AND g.enabled AND s.id=$2 AND s.status='ACTIVE' AND s.starts_at<=now() AND (s.ends_at IS NULL OR s.ends_at>now()) RETURNING id`, mode, season, s.acceptTimeout.Seconds()).Scan(&id)
+		e = tx.QueryRow(ctx, `INSERT INTO matches(mode_id,season_id,status,accept_deadline,scope) SELECT g.id,s.id,'AWAITING_ACCEPTANCE',now()+$3*interval '1 second',$4 FROM game_modes g CROSS JOIN seasons s WHERE g.id=$1 AND g.enabled AND s.id=$2 AND s.status='ACTIVE' AND s.starts_at<=now() AND (s.ends_at IS NULL OR s.ends_at>now()) RETURNING id`, mode, season, s.acceptTimeout.Seconds(), scope).Scan(&id)
 		if e != nil {
 			return e
 		}
@@ -142,7 +174,7 @@ func (s *Service) create(ctx context.Context, mode string, season, a, b uuid.UUI
 			return e
 		}
 		var arena, server uuid.UUID
-		e = tx.QueryRow(ctx, `SELECT a.id,g.id FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND g.revoked_at IS NULL AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity ORDER BY g.id,a.id LIMIT 1 FOR UPDATE OF g,a SKIP LOCKED`, mode, region, s.heartbeatTTL.Seconds()).Scan(&arena, &server)
+		e = tx.QueryRow(ctx, `SELECT a.id,g.id FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND a.is_test=$4 AND g.revoked_at IS NULL AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity ORDER BY g.id,a.id LIMIT 1 FOR UPDATE OF g,a SKIP LOCKED`, mode, region, s.heartbeatTTL.Seconds(), scope == "TEST").Scan(&arena, &server)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrNoArena
 		}
@@ -230,7 +262,8 @@ func (s *Service) liveServer(ctx context.Context, tx pgx.Tx, server uuid.UUID) e
 	return nil
 }
 func release(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
-	_, e := tx.Exec(ctx, `WITH released AS (UPDATE arena_reservations SET released_at=now() WHERE match_id=$1 AND released_at IS NULL RETURNING arena_id) UPDATE arenas SET status='AVAILABLE' WHERE id IN (SELECT arena_id FROM released) AND status IN ('RESERVED','OCCUPIED')`, id)
+	// The server must unload/reset and revalidate before marking the slot ready.
+	_, e := tx.Exec(ctx, `WITH released AS (UPDATE arena_reservations SET released_at=now() WHERE match_id=$1 AND released_at IS NULL RETURNING arena_id) UPDATE arenas SET status='DISABLED' WHERE id IN (SELECT arena_id FROM released) AND status IN ('RESERVED','OCCUPIED')`, id)
 	return e
 }
 func (s *Service) Accept(ctx context.Context, id, player uuid.UUID) error {
@@ -378,8 +411,14 @@ func (s *Service) Finish(ctx context.Context, id, server, winner uuid.UUID, reas
 		if modeK != 32 || policy.DefaultK <= 0 {
 			policy.DefaultK = modeK
 		}
-		if e = ratings.ApplyResult(ctx, tx, id, winner, policy); e != nil {
-			return e
+		if m.Scope == "RANKED" {
+			if e = ratings.ApplyResult(ctx, tx, id, winner, policy); e != nil {
+				return e
+			}
+		} else {
+			if _, e = tx.Exec(ctx, "UPDATE match_participants SET result=CASE WHEN player_id=$2 THEN 'WIN' ELSE 'LOSS' END WHERE match_id=$1", id, winner); e != nil {
+				return e
+			}
 		}
 		if reason != "NORMAL" {
 			if _, e = tx.Exec(ctx, "UPDATE match_participants SET result=CASE WHEN player_id=$2 THEN 'TECHNICAL_WIN' ELSE 'TECHNICAL_LOSS' END WHERE match_id=$1", id, winner); e != nil {
@@ -403,7 +442,7 @@ func (s *Service) History(ctx context.Context, player uuid.UUID, limit int) ([]M
 	if limit < 1 || limit > 100 {
 		limit = 50
 	}
-	rows, e := s.db.Query(ctx, "SELECT "+fields+" FROM matches m JOIN match_participants p ON p.match_id=m.id WHERE p.player_id=$1 ORDER BY m.created_at DESC,m.id DESC LIMIT $2", player, limit)
+	rows, e := s.db.Query(ctx, "SELECT "+fields+" FROM matches m JOIN match_participants p ON p.match_id=m.id WHERE p.player_id=$1 AND m.scope='RANKED' ORDER BY m.created_at DESC,m.id DESC LIMIT $2", player, limit)
 	if e != nil {
 		return nil, e
 	}
@@ -500,7 +539,7 @@ func (s *Service) SetTimeouts(accept, join, heartbeat time.Duration) {
 // Available checks whether a match can currently reserve an arena in this region.
 func (s *Service) Available(ctx context.Context, mode, region string) (bool, error) {
 	var available bool
-	e := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND g.revoked_at IS NULL AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity)`, mode, region, s.heartbeatTTL.Seconds()).Scan(&available)
+	e := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arenas a JOIN game_servers g ON g.id=a.server_id WHERE a.mode_id=$1 AND a.status='AVAILABLE' AND a.is_test=false AND g.revoked_at IS NULL AND g.status='ONLINE' AND g.last_heartbeat>now()-$3*interval '1 second' AND g.region=$2 AND $1=ANY(g.supported_modes) AND (SELECT count(*) FROM arena_reservations r JOIN arenas ar ON ar.id=r.arena_id WHERE ar.server_id=g.id AND r.released_at IS NULL)<g.capacity)`, mode, region, s.heartbeatTTL.Seconds()).Scan(&available)
 	return available, e
 }
 

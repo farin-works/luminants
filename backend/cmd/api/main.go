@@ -18,6 +18,7 @@ import (
 	"github.com/farin-works/luminants/backend/internal/auth"
 	"github.com/farin-works/luminants/backend/internal/config"
 	"github.com/farin-works/luminants/backend/internal/connectpermits"
+	"github.com/farin-works/luminants/backend/internal/devbots"
 	"github.com/farin-works/luminants/backend/internal/gameservers"
 	"github.com/farin-works/luminants/backend/internal/matches"
 	"github.com/farin-works/luminants/backend/internal/matchmaking"
@@ -84,6 +85,11 @@ func run() error {
 	permitService := connectpermits.New(store.DB, store.Redis, cfg.MatchJoinTimeout, cfg.ServerHeartbeatTTL)
 	handler := transport.New(store, cfg, sessionsService, logger)
 	handler.Permits = permitService
+	var devService *devbots.Service
+	if cfg.DevBotsEnabled {
+		devService = devbots.New(store.DB, matchService)
+		handler.DevBots = &transport.DevAPI{Bots: devService, Token: cfg.DevBotToken}
+	}
 	gateway := realtime.New(authService, sessionsService, queueService, matchService, store.DB, logger)
 	gateway.Presence = store.Redis
 	gateway.ClientIP = func(r *http.Request) string { return netpolicy.ClientIP(r, cfg.TrustedProxyCIDRs) }
@@ -93,7 +99,7 @@ func run() error {
 	maintenanceDone := make(chan struct{})
 	go func() {
 		defer close(maintenanceDone)
-		runMaintenance(maintenanceCtx, store, cfg, queueService, matchService, logger)
+		runMaintenance(maintenanceCtx, store, cfg, queueService, matchService, logger, devService)
 	}()
 	defer func() { maintenanceCancel(); <-maintenanceDone; gateway.Close() }()
 	server := &http.Server{
@@ -121,7 +127,7 @@ func run() error {
 	}
 }
 
-func runMaintenance(ctx context.Context, store *persistence.Store, cfg config.Config, queue *matchmaking.Service, match *matches.Service, logger *slog.Logger) {
+func runMaintenance(ctx context.Context, store *persistence.Store, cfg config.Config, queue *matchmaking.Service, match *matches.Service, logger *slog.Logger, devServices ...*devbots.Service) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var cycle uint64
@@ -140,6 +146,11 @@ func runMaintenance(ctx context.Context, store *persistence.Store, cfg config.Co
 			}
 			if _, err := queue.MatchOnce(workCtx); err != nil {
 				logger.Debug("matchmaking deferred", "error", err)
+			}
+			if len(devServices) > 0 && devServices[0] != nil {
+				if _, err := devServices[0].MatchOnce(workCtx); err != nil {
+					logger.Warn("isolated test matchmaking deferred", "error", err)
+				}
 			}
 			if cycle%60 == 0 {
 				if _, err := store.DB.Exec(workCtx, `DELETE FROM auth_sessions WHERE expires_at<=now() OR proof_expires_at<=now() OR (revoked_at IS NOT NULL AND revoked_at<now()-interval '1 day')`); err != nil {

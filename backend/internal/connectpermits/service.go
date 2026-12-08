@@ -143,6 +143,15 @@ func (s *Service) Consume(ctx context.Context, matchID, serverID, playerID uuid.
 	if consumed != 1 {
 		return uuid.Nil, ErrDenied
 	}
+	// Atomic with the match/identity recheck. The event callback requires
+	// this receipt, not merely the possession of a trusted server credential.
+	if _, err = tx.Exec(ctx, `INSERT INTO match_admissions(match_id,player_id,server_id,ely_uuid)
+	VALUES($1,$2,$3,$4)
+	ON CONFLICT(match_id,player_id) DO UPDATE
+	SET server_id=EXCLUDED.server_id,ely_uuid=EXCLUDED.ely_uuid,verified_at=clock_timestamp()`,
+		matchID, playerID, serverID, id); err != nil {
+		return uuid.Nil, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return uuid.Nil, err
 	}

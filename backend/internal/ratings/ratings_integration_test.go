@@ -67,7 +67,7 @@ func TestPostgresRatingLifecycle(t *testing.T) {
 		t.Fatalf("migration: %v", err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name<>'goose_db_version' AND table_type='BASE TABLE'", schema).Scan(&count); err != nil || count != 18 {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name<>'goose_db_version' AND table_type='BASE TABLE'", schema).Scan(&count); err != nil || count != 22 {
 		t.Fatalf("tables=%d, err=%v", count, err)
 	}
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM game_modes WHERE enabled").Scan(&count); err != nil || count != 5 {

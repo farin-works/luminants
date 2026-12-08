@@ -728,9 +728,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /internal/v1/servers/drain:
+    post:
+      summary: Graceful game server drain (prevent new assignments)
+      operationId: drain_game_server
+      security:
+      - gameServer: []
+      responses:
+        '200':
+          description: Game server now draining
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serverId: *id001
+                  status:
+                    type: string
+                    const: DRAINING
+        '401':
+          description: Invalid server credential
+        '409':
+          description: Server cannot drain
+  /internal/v1/servers/resume:
+    post:
+      summary: Reuse existing server registration and resume new assignments
+      operationId: resume_game_server
+      security:
+      - gameServer: []
+      description: Existing arena slots still require explicit readiness confirmation.
+      responses:
+        '200':
+          description: Game server active
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serverId: *id001
+                  status:
+                    type: string
+                    const: ONLINE
+        '401':
+          description: Invalid server credential
+        '409':
+          description: Revoked or missing server
   /internal/v1/servers/arenas:
     post:
-      summary: Register arena
+      summary: Register a named arena idempotently (initially disabled)
       operationId: register_arena
       security:
       - gameServer: []
@@ -745,6 +790,8 @@ paths:
                   arenaId: *id001
                   serverId: *id001
                   modeId: *id003
+                  test:
+                    type: boolean
                 required:
                 - arenaId
                 - serverId
@@ -786,10 +833,134 @@ paths:
                   maxLength: 64
                 name:
                   type: string
+                  minLength: 1
                   maxLength: 64
+                test:
+                  type: boolean
+                  default: false
               required:
               - modeId
+              - name
               additionalProperties: false
+  /internal/v1/servers/arenas/{arenaId}/readiness:
+    post:
+      summary: Mark arena ready only after validating/resetting the underlying world
+      operationId: set_arena_readiness
+      security:
+      - gameServer: []
+      parameters:
+      - name: arenaId
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ready:
+                  type: boolean
+              required: [ready]
+              additionalProperties: false
+      responses:
+        '200':
+          description: Arena readiness recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  arenaId: *id001
+                  ready:
+                    type: boolean
+        '400':
+          description: Invalid request
+        '403':
+          description: Unassigned server
+        '409':
+          description: Arena reserved, occupied, or otherwise not eligible for readiness change
+  /internal/dev/v1/test-bots:
+    post:
+      summary: Create a synthetic dev-only participant; enqueue or create targeted test match
+      operationId: create_dev_test_bot
+      description: Registered only when APP_ENV=test, DEV_BOTS_ENABLED=true, a loopback-only listener and a dedicated DEV_BOT_TOKEN are configured. Requires loopback source address; never available in production.
+      security:
+      - devOperator: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId,modeId,region,behavior,action]
+              additionalProperties: false
+              properties:
+                requestId: *id001
+                modeId: *id003
+                region: *id003
+                behavior:
+                  type: string
+                  enum: [passive,basic,forfeit,disconnect]
+                action:
+                  type: string
+                  enum: [enqueue,targeted]
+                targetPlayerId: *id001
+      responses:
+        '201':
+          description: Synthetic participant created or replayed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestBot'
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid operator credential
+        '403':
+          description: Not loopback
+        '409':
+          description: Conflicting idempotency request or match
+        '429':
+          description: Active synthetic bot cap exceeded
+  /internal/dev/v1/test-bots/{id}:
+    delete:
+      summary: Expire an active synthetic bot
+      operationId: expire_dev_test_bot
+      security:
+      - devOperator: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Bot expired and removed from dev queue
+        '404':
+          description: Active bot missing
+  /internal/dev/v1/test-players/enqueue:
+    post:
+      summary: Opt a real Ely.by profile into the isolated dev queue
+      operationId: enqueue_dev_test_player
+      security:
+      - devOperator: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [playerId,modeId,region]
+              additionalProperties: false
+              properties:
+                playerId: *id001
+                modeId: *id003
+                region: *id003
+      responses:
+        '200':
+          description: Enqueued, possibly immediately paired to a queued synthetic bot
   /internal/v1/matches/{id}/player-connected:
     post:
       summary: Player connected
@@ -1464,6 +1635,10 @@ components:
       type: http
       scheme: bearer
       description: Credential returned by server registration
+    devOperator:
+      type: http
+      scheme: bearer
+      description: Independent DEV_BOT_TOKEN available only on APP_ENV=test loopback
   schemas:
     Error:
       type: object
@@ -1679,6 +1854,46 @@ components:
           - *id003
           - type: 'null'
         createdAt: *id008
+        testMatch:
+          type: boolean
+        participants:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: object
+            properties:
+              playerId: *id001
+              nickname: *id003
+              synthetic:
+                type: boolean
+              result:
+                type: [string, 'null']
+              eloBefore:
+                type: [integer, 'null']
+              eloAfter:
+                type: [integer, 'null']
+        eloBefore:
+          type: [integer, 'null']
+        eloAfter:
+          type: [integer, 'null']
+        eloDelta:
+          type: integer
+          description: Present only after confirmed rating change
+        durationSeconds:
+          type: [integer, 'null']
+        roundsPlayed:
+          type: integer
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        tier:
+          $ref: '#/components/schemas/Tier'
+        calibrationProgress:
+          type: integer
       required:
       - matchId
       - modeId
@@ -1688,6 +1903,14 @@ components:
       - serverId
       - finishReason
       - createdAt
+      - testMatch
+      - participants
+      - eloBefore
+      - eloAfter
+      - durationSeconds
+      - roundsPlayed
+      - startedAt
+      - finishedAt
     Session:
       type: object
       properties:
@@ -1725,6 +1948,8 @@ components:
         arenaId: *id001
         arenaName: *id003
         bestOf: *id002
+        testMatch:
+          type: boolean
         participants:
           type: array
           items:
@@ -1736,10 +1961,16 @@ components:
                 - *id001
                 - type: 'null'
               nickname: *id003
+              synthetic:
+                type: boolean
+              behavior:
+                type: string
+                enum: [passive,basic,forfeit,disconnect]
             required:
             - playerId
             - elyUuid
             - nickname
+            - synthetic
       required:
       - matchId
       - modeId
@@ -1747,4 +1978,24 @@ components:
       - arenaId
       - arenaName
       - bestOf
+      - testMatch
       - participants
+    TestBot:
+      type: object
+      properties:
+        botId: *id001
+        matchId:
+          anyOf:
+          - *id001
+          - type: 'null'
+        modeId: *id003
+        region: *id003
+        behavior: *id003
+        action: *id003
+        status:
+          type: string
+          enum: [QUEUED,ASSIGNED]
+        expiresAt: *id008
+        testMatch:
+          type: boolean
+      required: [botId,modeId,region,behavior,action,status,expiresAt,testMatch]

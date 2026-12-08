@@ -144,7 +144,7 @@ end
 return #ids
 `)
 
-const eligibility = `SELECT s.id,COALESCE(r.elo,$3::integer) FROM players p CROSS JOIN game_modes g CROSS JOIN seasons s LEFT JOIN player_ratings r ON r.player_id=p.id AND r.mode_id=g.id AND r.season_id=s.id WHERE p.id=$1 AND p.account_status='ACTIVE' AND g.id=$2 AND g.enabled AND s.status='ACTIVE' AND s.starts_at<=now() AND (s.ends_at IS NULL OR s.ends_at>now()) AND NOT EXISTS(SELECT 1 FROM player_sanctions WHERE player_id=p.id AND revoked_at IS NULL AND start_at<=now() AND (end_at IS NULL OR end_at>now())) AND NOT EXISTS(SELECT 1 FROM match_participants mp JOIN matches m ON m.id=mp.match_id WHERE mp.player_id=p.id AND m.status IN ('CREATED','AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING'))`
+const eligibility = `SELECT s.id,COALESCE(r.elo,$3::integer) FROM players p CROSS JOIN game_modes g CROSS JOIN seasons s LEFT JOIN player_ratings r ON r.player_id=p.id AND r.mode_id=g.id AND r.season_id=s.id WHERE p.id=$1 AND p.account_status='ACTIVE' AND p.is_synthetic=false AND g.id=$2 AND g.enabled AND s.status='ACTIVE' AND s.starts_at<=now() AND (s.ends_at IS NULL OR s.ends_at>now()) AND NOT EXISTS(SELECT 1 FROM player_sanctions WHERE player_id=p.id AND revoked_at IS NULL AND start_at<=now() AND (end_at IS NULL OR end_at>now())) AND NOT EXISTS(SELECT 1 FROM match_participants mp JOIN matches m ON m.id=mp.match_id WHERE mp.player_id=p.id AND m.status IN ('CREATED','AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING'))`
 
 func (s *Service) eligible(ctx context.Context, player uuid.UUID, mode string) (uuid.UUID, int, error) {
 	var season uuid.UUID

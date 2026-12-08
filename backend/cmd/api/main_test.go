@@ -54,6 +54,7 @@ func TestCheckServersExpiresStaleDraining(t *testing.T) {
 	for _, migration := range []string{
 		"00001_initial.sql", "00002_integrity.sql", "00003_session_proof.sql",
 		"00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql",
+		"00006_arena_readiness.sql", "00007_test_match_scope.sql", "00008_admission_receipts.sql",
 	} {
 		content, err := os.ReadFile("../../migrations/" + migration)
 		if err != nil {

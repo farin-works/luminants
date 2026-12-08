@@ -69,7 +69,7 @@ func environment(t *testing.T) (*persistence.Store, string) {
 	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	require(t, err)
 	t.Cleanup(db.Close)
-	for _, migration := range []string{"00001_initial.sql", "00002_integrity.sql", "00003_session_proof.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+	for _, migration := range []string{"00001_initial.sql", "00002_integrity.sql", "00003_session_proof.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql", "00006_arena_readiness.sql", "00007_test_match_scope.sql", "00008_admission_receipts.sql"} {
 		contents, err := os.ReadFile("../../migrations/" + migration)
 		require(t, err)
 		up, _, ok := strings.Cut(string(contents), "-- +goose Down")
@@ -276,7 +276,10 @@ func TestFullFlow(t *testing.T) {
 	require(t, json.Unmarshal(registered["serverId"], &serverID))
 	require(t, json.Unmarshal(registered["credential"], &credential))
 	post(t, client, server.URL, "/internal/v1/servers/heartbeat", credential, map[string]any{}, 200)
-	post(t, client, server.URL, "/internal/v1/servers/arenas", credential, map[string]any{"modeId": "sumo", "name": "Arena 1"}, 201)
+	registeredArena := post(t, client, server.URL, "/internal/v1/servers/arenas", credential, map[string]any{"modeId": "sumo", "name": "Arena 1"}, 201)
+	var arenaID uuid.UUID
+	require(t, json.Unmarshal(registeredArena["arenaId"], &arenaID))
+	post(t, client, server.URL, "/internal/v1/servers/arenas/"+arenaID.String()+"/readiness", credential, map[string]any{"ready": true}, 200)
 	owner := dial(t, server.URL)
 	owner.send("auth.challenge", map[string]string{"username": "Steve"})
 	proof := owner.receive("auth.challenge")

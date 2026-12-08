@@ -43,6 +43,7 @@ type Handler struct {
 	Permits      *connectpermits.Service
 	Realtime     http.Handler
 	Internal     http.Handler
+	DevBots      *DevAPI
 	Requests     atomic.Uint64
 	Errors       atomic.Uint64
 	ReadyCheck   func(context.Context) error
@@ -78,6 +79,9 @@ func (h *Handler) Router() http.Handler {
 		r.Post("/sessions/refresh", h.sessionRefresh)
 		r.Post("/sessions/revoke", h.sessionRevoke)
 	})
+	if h.DevBots != nil && h.Config.DevBotsEnabled && h.Config.AppEnv == "test" {
+		r.Mount("/internal/dev", h.rateLimit("dev", 40, time.Minute)(h.DevBots.Routes()))
+	}
 	if h.Internal != nil {
 		r.Mount("/internal", h.rateLimit("internal", 100, time.Minute)(h.Internal))
 	}
@@ -510,7 +514,7 @@ func (h *Handler) playerMatches(w http.ResponseWriter, r *http.Request) {
 		JOIN matches m ON m.id=p.match_id
 		JOIN match_participants other ON other.match_id=m.id AND other.player_id<>p.player_id
 		JOIN players op ON op.id=other.player_id
-		WHERE p.player_id=$1 AND m.mode_id=$2 AND m.status IN ('FINISHED','CANCELLED','TECHNICAL_FAILURE')
+		WHERE p.player_id=$1 AND m.mode_id=$2 AND m.scope='RANKED' AND m.status IN ('FINISHED','CANCELLED','TECHNICAL_FAILURE')
 		ORDER BY m.finished_at DESC NULLS LAST,m.id DESC LIMIT $3 OFFSET $4`, id, mode, limit, offset)
 	if err != nil {
 		Fail(w, 503, "STORAGE_ERROR", "match history unavailable")
@@ -550,13 +554,14 @@ func (h *Handler) match(w http.ResponseWriter, r *http.Request) {
 		Fail(w, 401, "UNAUTHORIZED", "valid session required")
 		return
 	}
-	var mode, status string
+	var mode, status, scope string
 	var season uuid.UUID
 	var winner, server *uuid.UUID
 	var reason *string
 	var created time.Time
-	err = h.Store.DB.QueryRow(r.Context(), `SELECT m.mode_id,m.season_id,m.status,m.winner_id,m.game_server_id,m.finish_reason,m.created_at
-		FROM matches m JOIN match_participants p ON p.match_id=m.id AND p.player_id=$2 WHERE m.id=$1`, id, playerID).Scan(&mode, &season, &status, &winner, &server, &reason, &created)
+	var started, finished *time.Time
+	err = h.Store.DB.QueryRow(r.Context(), `SELECT m.mode_id,m.season_id,m.status,m.winner_id,m.game_server_id,m.finish_reason,m.created_at,m.scope,m.started_at,m.finished_at
+		FROM matches m JOIN match_participants p ON p.match_id=m.id AND p.player_id=$2 WHERE m.id=$1`, id, playerID).Scan(&mode, &season, &status, &winner, &server, &reason, &created, &scope, &started, &finished)
 	if errors.Is(err, pgx.ErrNoRows) {
 		Fail(w, 404, "MATCH_NOT_FOUND", "match not found")
 		return
@@ -565,5 +570,69 @@ func (h *Handler) match(w http.ResponseWriter, r *http.Request) {
 		Fail(w, 503, "STORAGE_ERROR", "match unavailable")
 		return
 	}
-	JSON(w, 200, map[string]any{"matchId": id, "modeId": mode, "seasonId": season, "status": status, "winnerId": winner, "serverId": server, "finishReason": reason, "createdAt": created})
+	rows, err := h.Store.DB.Query(r.Context(), `SELECT mp.player_id,p.nickname,mp.result,mp.elo_before,mp.elo_after,p.is_synthetic
+	FROM match_participants mp JOIN players p ON p.id=mp.player_id WHERE mp.match_id=$1 ORDER BY mp.player_id`, id)
+	if err != nil {
+		Fail(w, 503, "STORAGE_ERROR", "match participants unavailable")
+		return
+	}
+	participants := make([]map[string]any, 0, 2)
+	var selfBefore, selfAfter *int
+	for rows.Next() {
+		var pid uuid.UUID
+		var nickname string
+		var result *string
+		var before, after *int
+		var synthetic bool
+		if err = rows.Scan(&pid, &nickname, &result, &before, &after, &synthetic); err != nil {
+			break
+		}
+		participants = append(participants, map[string]any{"playerId": pid, "nickname": nickname, "result": result, "eloBefore": before, "eloAfter": after, "synthetic": synthetic})
+		if pid == playerID {
+			selfBefore, selfAfter = before, after
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		Fail(w, 503, "STORAGE_ERROR", "match participants unavailable")
+		return
+	}
+	var duration *int
+	if started != nil && finished != nil {
+		d := int(finished.Sub(*started).Seconds())
+		if d >= 0 {
+			duration = &d
+		}
+	}
+	var rounds int
+	err = h.Store.DB.QueryRow(r.Context(), `SELECT count(*) FROM match_events WHERE match_id=$1 AND event_type='match.round_finished'`, id).Scan(&rounds)
+	if err != nil {
+		Fail(w, 503, "STORAGE_ERROR", "match events unavailable")
+		return
+	}
+	reply := map[string]any{"matchId": id, "modeId": mode, "seasonId": season, "status": status,
+		"winnerId": winner, "serverId": server, "finishReason": reason, "createdAt": created,
+		"startedAt": started, "finishedAt": finished, "durationSeconds": duration, "roundsPlayed": rounds,
+		"testMatch": scope == "TEST", "participants": participants, "eloBefore": selfBefore, "eloAfter": selfAfter}
+	if selfBefore != nil && selfAfter != nil {
+		reply["eloDelta"] = *selfAfter - *selfBefore
+	}
+	// A rating view is authoritative for the CURRENT tier/calibration if the
+	// given match still produced the player's latest rating. Historical tiers
+	// are intentionally omitted because a past leaderboard rank isn't stored.
+	if scope == "RANKED" && status == "FINISHED" && selfAfter != nil {
+		rating, rateErr := h.Ratings.Get(r.Context(), playerID, mode, season, h.Config.TopLimit)
+		if rateErr == nil && rating.Elo == *selfAfter {
+			reply["tier"] = rating.Tier
+			progress := rating.MatchesPlayed
+			if progress > ratings.CalibrationMatches {
+				progress = ratings.CalibrationMatches
+			}
+			reply["calibrationProgress"] = progress
+		}
+	}
+	JSON(w, 200, reply)
 }

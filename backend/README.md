@@ -1,6 +1,6 @@
 # Luminants Backend
 
-Go API рейтинговых дуэлей Minecraft Java Edition. PostgreSQL хранит игроков, сессии, матчи, арены, рейтинг и журнал событий; Redis — одноразовые challenges, очередь, presence и лимиты запросов. Это MVP бэкенда: Fabric-мод и Purpur-плагин не входят в этот комплект.
+Go API рейтинговых дуэлей Minecraft Java Edition. PostgreSQL хранит игроков, сессии, матчи, арены, рейтинг и журнал событий; Redis — одноразовые challenges, очередь, presence и лимиты запросов. Связанный Purpur plugin находится в `../server/plugin/`, контракт будущего Fabric-клиента — в `docs/fabric-contract.md`. Реальный сквозной матч с Ely.by пока требует отдельной live-проверки.
 
 ## Запуск
 
@@ -49,6 +49,10 @@ MATCH_QUEUE_TTL (по умолчанию 5m) задаёт срок жизни з
 
 SERVER_API_KEY — bootstrap-секрет оператора длиной не менее 32 байт. Без него регистрация серверов отключена. В production обязательны этот ключ, HTTPS для Ely.by и проверяемый TLS к PostgreSQL/Redis. См. [security requirements](docs/security.md). Для внешнего доступа требуется TLS-прокси и ограничение /internal, /metrics доверенной сетью; HTTP Compose предназначен для локальной разработки.
 
+После первоначальной регистрации арена остаётся недоступной, пока игровой сервер не подтвердит её готовность через `POST /internal/v1/servers/arenas/{arenaId}/readiness`. После завершения матча подтверждение требуется заново, поскольку плагин обязан выгрузить, сбросить и проверить мир. Это предотвращает отправку новых игроков в ещё очищаемую арену.
+
+Для изолированной разработки предусмотрен отдельный [API тестовых ботов и тестовой очереди](docs/dev-test-bots.md). Он доступен исключительно при `APP_ENV=test`, `HTTP_ADDR=127.0.0.1:<port>`, `DEV_BOTS_ENABLED=true` и отдельном `DEV_BOT_TOKEN`. В production endpoint отсутствует. Тестовые матчи используют отдельные игровые слоты, не меняют обычный Elo и не попадают в публичную статистику.
+
 ## Метрики
 
 Метрики /metrics: luminants_http_requests_total и luminants_http_errors_total (ответы HTTP со статусом >=400). Это общие счётчики процесса, без разбивки по статусам и без учёта ошибок WebSocket-сообщений.
@@ -58,6 +62,7 @@ SERVER_API_KEY — bootstrap-секрет оператора длиной не �
 - [OpenAPI 3.1](api/openapi.yaml) — HTTP и внутренние HTTP endpoints.
 - [Fabric / WebSocket](docs/fabric-contract.md) — вход, сессии, очередь и события.
 - [Purpur](docs/purpur-contract.md) — регистрация, heartbeat, арены, callbacks и ручной тест матча без Minecraft.
+- [Изолированные тестовые боты](docs/dev-test-bots.md) — dev endpoint, test queue, TTL, безопасность, запуск и очистка.
 - [Архитектура и ограничения](docs/architecture.md).
 - [Проверка Ely.by](docs/elyby-verification.md) — обязательный live-тест до релиза.
 

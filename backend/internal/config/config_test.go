@@ -87,3 +87,31 @@ func TestProductionStorageAndProofPolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestDevBotsRequireIndependentLocalTestEnvironment(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("HTTP_ADDR", "127.0.0.1:8090")
+	t.Setenv("DEV_BOTS_ENABLED", "true")
+	t.Setenv("DEV_BOT_TOKEN", "distinct-operator-development-token-012345")
+	t.Setenv("SERVER_API_KEY", "server-bootstrap-key-ABCDEF0123456789xyz")
+	t.Setenv("ELYBY_SESSION_URL", "https://authserver.ely.by")
+	c, err := Load()
+	if err != nil || !c.DevBotsEnabled {
+		t.Fatalf("valid dev setup rejected: %v", err)
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"APP_ENV", "development"},
+		{"HTTP_ADDR", ":8090"},
+		{"HTTP_ADDR", "0.0.0.0:8090"},
+		{"DEV_BOT_TOKEN", "weak"},
+		{"DEV_BOT_TOKEN", "server-bootstrap-key-ABCDEF0123456789xyz"},
+	} {
+		t.Run(tc.name+"-"+tc.value, func(t *testing.T) {
+			t.Setenv(tc.name, tc.value)
+			if _, err := Load(); err == nil {
+				t.Fatal("unsafe dev endpoint enabled")
+			}
+		})
+	}
+}

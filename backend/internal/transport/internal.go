@@ -26,8 +26,11 @@ func (g *GameAPI) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/v1/servers/register", g.register)
 	r.Post("/v1/servers/heartbeat", g.heartbeat)
+	r.Post("/v1/servers/drain", g.drain)
+	r.Post("/v1/servers/resume", g.resume)
 	r.Get("/v1/servers/assignments", g.assignments)
 	r.Post("/v1/servers/arenas", g.addArena)
+	r.Post("/v1/servers/arenas/{arenaId}/readiness", g.arenaReadiness)
 	r.Post("/v1/matches/{id}/player-connected", g.playerConnected)
 	r.Post("/v1/matches/{id}/start", g.start)
 	r.Post("/v1/matches/{id}/events", g.matchEvent)
@@ -171,6 +174,57 @@ func (g *GameAPI) heartbeat(w http.ResponseWriter, r *http.Request) {
 	JSON(w, 200, map[string]any{"serverId": id, "status": "ONLINE"})
 }
 
+func (g *GameAPI) drain(w http.ResponseWriter, r *http.Request) {
+	id, ok := g.authorize(w, r)
+	if !ok {
+		return
+	}
+	if err := g.Servers.Drain(r.Context(), id); err != nil {
+		Fail(w, 409, "DRAIN_FAILED", "game server cannot drain")
+		return
+	}
+	JSON(w, 200, map[string]any{"serverId": id, "status": "DRAINING"})
+}
+
+func (g *GameAPI) resume(w http.ResponseWriter, r *http.Request) {
+	id, ok := g.authorize(w, r)
+	if !ok {
+		return
+	}
+	if err := g.Servers.Resume(r.Context(), id); err != nil {
+		Fail(w, 409, "RESUME_FAILED", "game server cannot resume")
+		return
+	}
+	JSON(w, 200, map[string]any{"serverId": id, "status": "ONLINE"})
+}
+
+func (g *GameAPI) arenaReadiness(w http.ResponseWriter, r *http.Request) {
+	server, ok := g.authorize(w, r)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "arenaId"))
+	if err != nil || id == uuid.Nil {
+		Fail(w, 400, "INVALID_ARENA", "invalid arena ID")
+		return
+	}
+	var body struct {
+		Ready *bool `json:"ready"`
+	}
+	if !Decode(w, r, &body) {
+		return
+	}
+	if body.Ready == nil {
+		Fail(w, 400, "INVALID_ARENA", "readiness required")
+		return
+	}
+	if err := g.Servers.SetArenaReady(r.Context(), server, id, *body.Ready); err != nil {
+		gameError(w, err)
+		return
+	}
+	JSON(w, 200, map[string]any{"arenaId": id, "ready": *body.Ready})
+}
+
 func (g *GameAPI) addArena(w http.ResponseWriter, r *http.Request) {
 	id, ok := g.authorize(w, r)
 	if !ok {
@@ -179,20 +233,21 @@ func (g *GameAPI) addArena(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ModeID string `json:"modeId"`
 		Name   string `json:"name"`
+		Test   bool   `json:"test"`
 	}
 	if !Decode(w, r, &body) {
 		return
 	}
-	if len(body.ModeID) > 64 || len(body.Name) > 64 || body.ModeID == "" {
+	if len(body.ModeID) > 64 || len(body.Name) > 64 || body.ModeID == "" || strings.TrimSpace(body.Name) == "" {
 		Fail(w, 400, "INVALID_ARENA", "invalid arena")
 		return
 	}
-	arena, err := g.Servers.AddArena(r.Context(), id, body.ModeID, body.Name)
+	arena, err := g.Servers.AddArenaScoped(r.Context(), id, body.ModeID, body.Name, body.Test)
 	if err != nil {
 		Fail(w, 400, "INVALID_ARENA", "arena could not be created")
 		return
 	}
-	JSON(w, 201, map[string]any{"arenaId": arena, "serverId": id, "modeId": body.ModeID})
+	JSON(w, 201, map[string]any{"arenaId": arena, "serverId": id, "modeId": body.ModeID, "test": body.Test})
 }
 
 func matchUUID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {

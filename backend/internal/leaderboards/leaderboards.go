@@ -34,7 +34,7 @@ func (s *Service) List(ctx context.Context, modeID string, seasonID uuid.UUID, l
 	}
 	rows, err := s.db.Query(ctx, `SELECT row_number() OVER (ORDER BY r.elo DESC,r.player_id),r.player_id,p.nickname,p.country_code,r.elo,r.matches_played,r.wins,r.losses
 		FROM player_ratings r JOIN players p ON p.id=r.player_id
-		WHERE r.mode_id=$1 AND r.season_id=$2 AND r.matches_played>=10 AND p.account_status='ACTIVE'
+		WHERE r.mode_id=$1 AND r.season_id=$2 AND r.matches_played>=10 AND p.account_status='ACTIVE' AND NOT p.is_synthetic
 		AND NOT EXISTS(SELECT 1 FROM player_sanctions s WHERE s.player_id=r.player_id AND s.revoked_at IS NULL AND s.start_at<=now() AND (s.end_at IS NULL OR s.end_at>now()))
 		ORDER BY r.elo DESC,r.player_id LIMIT $3 OFFSET $4`, modeID, seasonID, limit, offset)
 	if err != nil {
@@ -63,7 +63,7 @@ func (s *Service) Position(ctx context.Context, modeID string, seasonID, playerI
 	err := s.db.QueryRow(ctx, `SELECT position FROM (
 		SELECT r.player_id,row_number() OVER (ORDER BY r.elo DESC,r.player_id) AS position
 		FROM player_ratings r JOIN players p ON p.id=r.player_id
-		WHERE r.mode_id=$1 AND r.season_id=$2 AND r.matches_played>=10 AND p.account_status='ACTIVE'
+		WHERE r.mode_id=$1 AND r.season_id=$2 AND r.matches_played>=10 AND p.account_status='ACTIVE' AND NOT p.is_synthetic
 		AND NOT EXISTS(SELECT 1 FROM player_sanctions s WHERE s.player_id=r.player_id AND s.revoked_at IS NULL AND s.start_at<=now() AND (s.end_at IS NULL OR s.end_at>now()))
 	) leaderboard WHERE player_id=$3`, modeID, seasonID, playerID).Scan(&position)
 	return position, err

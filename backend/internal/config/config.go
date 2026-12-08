@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -39,6 +40,8 @@ type Config struct {
 	RatingHighThreshold int
 	ElyBySessionURL     string
 	MatchHistoryLimit   int
+	DevBotsEnabled      bool
+	DevBotToken         string
 }
 
 func env(name, fallback string) string {
@@ -124,6 +127,23 @@ func Load() (Config, error) {
 		if err := productionStorage(c); err != nil {
 			return Config{}, err
 		}
+	}
+	// A dev endpoint requires an explicit test environment, loopback-only
+	// listener, second opt-in and a dedicated credential. Production cannot
+	// activate it by accidentally inheriting one environment variable.
+	if os.Getenv("DEV_BOTS_ENABLED") == "true" {
+		host, _, splitErr := net.SplitHostPort(c.HTTPAddr)
+		ip := net.ParseIP(host)
+		if c.AppEnv != "test" || splitErr != nil || ip == nil || !ip.IsLoopback() {
+			return Config{}, fmt.Errorf("dev bots require APP_ENV=test and loopback-only HTTP_ADDR")
+		}
+		c.DevBotToken = os.Getenv("DEV_BOT_TOKEN")
+		if !strongSecret(c.DevBotToken) || c.DevBotToken == c.ServerAPIKey || c.DevBotToken == c.MetricsToken {
+			return Config{}, fmt.Errorf("DEV_BOT_TOKEN must be a separate strong secret")
+		}
+		c.DevBotsEnabled = true
+	} else if value := os.Getenv("DEV_BOTS_ENABLED"); value != "" && value != "false" {
+		return Config{}, fmt.Errorf("invalid DEV_BOTS_ENABLED flag")
 	}
 	if endpoint.Scheme != "https" && c.AppEnv == "production" {
 		return Config{}, fmt.Errorf("ELYBY_SESSION_URL requires HTTPS in production")

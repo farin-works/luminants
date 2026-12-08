@@ -121,11 +121,74 @@ func (s *Service) Heartbeat(ctx context.Context, server uuid.UUID) error {
 	return nil
 }
 func (s *Service) AddArena(ctx context.Context, server uuid.UUID, mode, name string) (uuid.UUID, error) {
+	return s.AddArenaScoped(ctx, server, mode, name, false)
+}
+
+// AddArenaScoped creates or returns an existing named slot without changing its
+// readiness. Test slots can only be selected by scoped development matches.
+func (s *Service) AddArenaScoped(ctx context.Context, server uuid.UUID, mode, name string, test bool) (uuid.UUID, error) {
+	if strings.TrimSpace(name) == "" || len(name) > 64 || strings.TrimSpace(mode) == "" || len(mode) > 64 {
+		return uuid.Nil, matches.ErrConflict
+	}
 	var id uuid.UUID
-	e := s.db.QueryRow(ctx, `INSERT INTO arenas(server_id,mode_id,name)
-	SELECT g.id,$2,$3 FROM game_servers g WHERE g.id=$1 AND g.revoked_at IS NULL
-	AND $2=ANY(g.supported_modes) FOR SHARE OF g RETURNING id`, server, mode, name).Scan(&id)
+	e := s.db.QueryRow(ctx, `INSERT INTO arenas(server_id,mode_id,name,status,is_test)
+	SELECT g.id,$2,$3,'DISABLED',$4 FROM game_servers g WHERE g.id=$1 AND g.revoked_at IS NULL
+	AND $2=ANY(g.supported_modes) FOR SHARE OF g
+	ON CONFLICT(server_id,mode_id,name) DO UPDATE SET name=EXCLUDED.name
+	WHERE arenas.is_test=EXCLUDED.is_test
+	RETURNING id`, server, mode, name, test).Scan(&id)
 	return id, e
+}
+
+// SetArenaReady is the server's explicit proof that a slot has a prepared,
+// validated game world. A reserved or occupied slot cannot be re-advertised
+// until its reservation is released and cleanup completes.
+func (s *Service) SetArenaReady(ctx context.Context, server, arena uuid.UUID, ready bool) error {
+	status := "DISABLED"
+	if ready {
+		status = "AVAILABLE"
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE arenas a SET status=$3
+	FROM game_servers g
+	WHERE a.id=$2 AND a.server_id=$1 AND g.id=a.server_id AND g.revoked_at IS NULL
+	  AND a.status IN ('DISABLED','AVAILABLE')
+	  AND NOT EXISTS(SELECT 1 FROM arena_reservations r WHERE r.arena_id=a.id AND r.released_at IS NULL)`, server, arena, status)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return matches.ErrConflict
+	}
+	return nil
+}
+
+// Drain prevents new allocations while preserving already assigned matches.
+func (s *Service) Drain(ctx context.Context, server uuid.UUID) error {
+	tag, err := s.db.Exec(ctx, `UPDATE game_servers SET status='DRAINING' WHERE id=$1 AND revoked_at IS NULL
+	AND status IN ('ONLINE','DRAINING')`, server)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+// Resume reactivates a previously drained, persisted server identity without
+// issuing new credentials. Existing arena slots must still be confirmed READY
+// separately before matchmaking can allocate to them.
+func (s *Service) Resume(ctx context.Context, server uuid.UUID) error {
+	tag, err := s.db.Exec(ctx, `UPDATE game_servers
+	SET status='ONLINE',last_heartbeat=clock_timestamp()
+	WHERE id=$1 AND revoked_at IS NULL AND status IN ('OFFLINE','DRAINING','ONLINE')`, server)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrUnauthorized
+	}
+	return nil
 }
 
 // MatchOpponent scopes the result to the assigned server and actual participants.
@@ -199,6 +262,25 @@ func (s *Service) RecordMatchEvent(ctx context.Context, match, server, player, e
 			return matches.ErrForbidden
 		}
 	}
+	if kind == "match.player_connected" {
+		var admitted bool
+		e = tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM match_participants mp
+			JOIN players p ON p.id=mp.player_id
+			JOIN matches m ON m.id=mp.match_id
+			WHERE mp.match_id=$1 AND mp.player_id=$2 AND (
+				(m.scope='TEST' AND p.is_synthetic)
+				OR (NOT p.is_synthetic AND EXISTS(
+				  SELECT 1 FROM match_admissions a WHERE a.match_id=mp.match_id
+				    AND a.player_id=mp.player_id AND a.server_id=$3))
+			))`, match, player, server).Scan(&admitted)
+		if e != nil {
+			return e
+		}
+		if !admitted {
+			return matches.ErrForbidden
+		}
+	}
 	var same bool
 	e = tx.QueryRow(ctx, "SELECT match_id=$2 AND event_type=$3 AND payload=$4::jsonb FROM match_events WHERE id=$1", eventID, match, kind, payload).Scan(&same)
 	if e == nil {
@@ -239,9 +321,11 @@ AND event_type IN ('match.player_connected','match.round_finished','match.player
 // AssignmentParticipant identifies the authenticated Minecraft account and
 // the platform player. ElyUUID is nil if no Ely.by identity is linked.
 type AssignmentParticipant struct {
-	PlayerID uuid.UUID  `json:"playerId"`
-	ElyUUID  *uuid.UUID `json:"elyUuid"`
-	Nickname string     `json:"nickname"`
+	PlayerID  uuid.UUID  `json:"playerId"`
+	ElyUUID   *uuid.UUID `json:"elyUuid"`
+	Nickname  string     `json:"nickname"`
+	Synthetic bool       `json:"synthetic"`
+	Behavior  *string    `json:"behavior,omitempty"`
 }
 type Assignment struct {
 	MatchID      uuid.UUID               `json:"matchId"`
@@ -250,13 +334,14 @@ type Assignment struct {
 	ArenaID      uuid.UUID               `json:"arenaId"`
 	ArenaName    string                  `json:"arenaName"`
 	BestOf       int                     `json:"bestOf"`
+	TestMatch    bool                    `json:"testMatch"`
 	Participants []AssignmentParticipant `json:"participants"`
 }
 
 // Assignments returns only active reservations owned by the authenticated
 // server. One ordered query obtains the assignments and all participants.
 func (s *Service) Assignments(ctx context.Context, server uuid.UUID) ([]Assignment, error) {
-	rows, e := s.db.Query(ctx, `SELECT m.id,m.mode_id,m.status,a.id,a.name,g.best_of,p.id,i.provider_user_id,p.nickname
+	rows, e := s.db.Query(ctx, `SELECT m.id,m.mode_id,m.status,a.id,a.name,g.best_of,p.id,i.provider_user_id,p.nickname,p.is_synthetic,b.behavior,m.scope='TEST'
  FROM matches m JOIN game_modes g ON g.id=m.mode_id
  JOIN arena_reservations r ON r.match_id=m.id AND r.released_at IS NULL
  JOIN arenas a ON a.id=r.arena_id AND a.server_id=m.game_server_id
@@ -264,6 +349,7 @@ func (s *Service) Assignments(ctx context.Context, server uuid.UUID) ([]Assignme
  JOIN players p ON p.id=mp.player_id
 	 JOIN game_servers gs ON gs.id=m.game_server_id AND gs.revoked_at IS NULL
  LEFT JOIN LATERAL (SELECT provider_user_id FROM auth_identities WHERE player_id=p.id AND provider='ely.by' ORDER BY created_at,id LIMIT 1) i ON true
+ LEFT JOIN dev_test_bots b ON b.player_id=p.id
  WHERE m.game_server_id=$1 AND m.status IN ('AWAITING_ACCEPTANCE','PREPARING','WAITING_FOR_PLAYERS','PLAYING','FINALIZING')
  ORDER BY m.created_at,m.id,p.id`, server)
 	if e != nil {
@@ -275,7 +361,7 @@ func (s *Service) Assignments(ctx context.Context, server uuid.UUID) ([]Assignme
 		var a Assignment
 		var p AssignmentParticipant
 		var identity *string
-		if e = rows.Scan(&a.MatchID, &a.ModeID, &a.Status, &a.ArenaID, &a.ArenaName, &a.BestOf, &p.PlayerID, &identity, &p.Nickname); e != nil {
+		if e = rows.Scan(&a.MatchID, &a.ModeID, &a.Status, &a.ArenaID, &a.ArenaName, &a.BestOf, &p.PlayerID, &identity, &p.Nickname, &p.Synthetic, &p.Behavior, &a.TestMatch); e != nil {
 			return nil, e
 		}
 		if identity != nil {

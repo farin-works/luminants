@@ -25,7 +25,7 @@ func TestMatchLifecycle(t *testing.T) {
 	r := redisClient(t)
 	ctx := t.Context()
 	var e error
-	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql", "00006_arena_readiness.sql", "00007_test_match_scope.sql", "00008_admission_receipts.sql"} {
 		migration, err := os.ReadFile("../../migrations/" + name)
 		must(t, err)
 		up, _, _ := strings.Cut(string(migration), "-- +goose Down")
@@ -54,8 +54,9 @@ func TestMatchLifecycle(t *testing.T) {
 		t.Fatal("wrong server")
 	}
 	must(t, gs.Heartbeat(ctx, server))
-	_, e = gs.AddArena(ctx, server, "sumo", "test")
+	arenaID, e := gs.AddArena(ctx, server, "sumo", "test")
 	must(t, e)
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	t.Cleanup(func() {
 		for _, id := range []uuid.UUID{a, b, c} {
 			cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -104,6 +105,10 @@ func TestMatchLifecycle(t *testing.T) {
 	}
 	must(t, ms.Accept(ctx, m.ID, a))
 	must(t, ms.Accept(ctx, m.ID, b))
+	for _, pid := range []uuid.UUID{a, b} {
+		_, e = db.Exec(ctx, "INSERT INTO match_admissions(match_id,player_id,server_id,ely_uuid) VALUES($1,$2,$3,$4)", m.ID, pid, server, identities[pid])
+		must(t, e)
+	}
 	if e = ms.Start(ctx, m.ID, server); !errors.Is(e, matches.ErrConflict) {
 		t.Fatalf("unconnected start: %v", e)
 	}
@@ -193,9 +198,10 @@ func TestMatchLifecycle(t *testing.T) {
 	}
 	var status string
 	must(t, db.QueryRow(ctx, "SELECT status FROM arenas WHERE server_id=$1", server).Scan(&status))
-	if status != "AVAILABLE" {
+	if status != "DISABLED" {
 		t.Fatal(status)
 	}
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	h, e := ms.History(ctx, a, 10)
 	must(t, e)
 	if len(h) != 1 || h[0].Status != "FINISHED" {
@@ -263,6 +269,7 @@ func TestMatchLifecycle(t *testing.T) {
 		t.Fatal("matched the recent pair instead of alternative")
 	}
 	must(t, ms.Decline(ctx, alternative.ID, c))
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	for _, id := range []uuid.UUID{a, b, c} {
 		must(t, q.Leave(ctx, id))
 	}
@@ -279,6 +286,7 @@ func TestMatchLifecycle(t *testing.T) {
 		t.Fatal("expired cooldown still blocked rematch")
 	}
 	must(t, ms.Decline(ctx, rematch.ID, a))
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	// Logical per-player expiry allows a fresh queue join and cleans both indexes.
 	short := matchmaking.New(db, r, ms)
 	short.SetQueueTTL(time.Millisecond)
@@ -350,10 +358,15 @@ func TestMatchLifecycle(t *testing.T) {
 	if n != 0 {
 		t.Fatal("server failure altered Elo")
 	}
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	technical, e := ms.Create(ctx, "sumo", season, a, b, region)
 	must(t, e)
 	must(t, ms.Accept(ctx, technical.ID, a))
 	must(t, ms.Accept(ctx, technical.ID, b))
+	for _, pid := range []uuid.UUID{a, b} {
+		_, e = db.Exec(ctx, "INSERT INTO match_admissions(match_id,player_id,server_id,ely_uuid) VALUES($1,$2,$3,$4)", technical.ID, pid, server, identities[pid])
+		must(t, e)
+	}
 	must(t, gs.RecordMatchEvent(ctx, technical.ID, server, a, uuid.New(), "match.player_connected", nil))
 	must(t, gs.RecordMatchEvent(ctx, technical.ID, server, b, uuid.New(), "match.player_connected", nil))
 	must(t, ms.Start(ctx, technical.ID, server))
@@ -405,11 +418,16 @@ func TestMatchLifecycle(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("sanctions audit count %d", n)
 	}
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	ms.SetRatingPolicy(10, 1000)
 	policyMatch, e := ms.Create(ctx, "sumo", season, a, b, region)
 	must(t, e)
 	must(t, ms.Accept(ctx, policyMatch.ID, a))
 	must(t, ms.Accept(ctx, policyMatch.ID, b))
+	for _, pid := range []uuid.UUID{a, b} {
+		_, e = db.Exec(ctx, "INSERT INTO match_admissions(match_id,player_id,server_id,ely_uuid) VALUES($1,$2,$3,$4)", policyMatch.ID, pid, server, identities[pid])
+		must(t, e)
+	}
 	must(t, gs.RecordMatchEvent(ctx, policyMatch.ID, server, a, uuid.New(), "match.player_connected", nil))
 	must(t, gs.RecordMatchEvent(ctx, policyMatch.ID, server, b, uuid.New(), "match.player_connected", nil))
 	must(t, ms.Start(ctx, policyMatch.ID, server))
@@ -426,14 +444,16 @@ func TestActiveSeasonDatesGateQueueAndDirectMatch(t *testing.T) {
 	db := database(t)
 	r := redisClient(t)
 	ctx := t.Context()
-	migration, err := os.ReadFile("../../migrations/00005_server_credential_revocation.sql")
-	must(t, err)
-	up, _, ok := strings.Cut(string(migration), "-- +goose Down")
-	if !ok {
-		t.Fatal("migration 00005 without Down")
+	for _, name := range []string{"00005_server_credential_revocation.sql", "00006_arena_readiness.sql", "00007_test_match_scope.sql", "00008_admission_receipts.sql"} {
+		migration, err := os.ReadFile("../../migrations/" + name)
+		must(t, err)
+		up, _, ok := strings.Cut(string(migration), "-- +goose Down")
+		if !ok {
+			t.Fatalf("migration %s without Down", name)
+		}
+		_, err = db.Exec(ctx, up)
+		must(t, err)
 	}
-	_, err = db.Exec(ctx, up)
-	must(t, err)
 	var season uuid.UUID
 	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
 	var a, b uuid.UUID
@@ -446,8 +466,9 @@ func TestActiveSeasonDatesGateQueueAndDirectMatch(t *testing.T) {
 	server, _, err := gs.Register(ctx, region, "127.0.0.1", []string{"sumo"}, 1)
 	must(t, err)
 	must(t, gs.Heartbeat(ctx, server))
-	_, err = gs.AddArena(ctx, server, "sumo", "season-gate")
+	arenaID, err := gs.AddArena(ctx, server, "sumo", "season-gate")
 	must(t, err)
+	must(t, gs.SetArenaReady(ctx, server, arenaID, true))
 	q := matchmaking.New(db, r, ms)
 	now := time.Now().UTC()
 	for _, tc := range []struct {
@@ -506,7 +527,7 @@ VALUES($1,'MATCH_QUEUE_TICKETS',jsonb_build_object('ticketA',$2::text,'ticketB',
 func TestRevokedGameServerCannotActOnAssignedMatches(t *testing.T) {
 	db := database(t)
 	ctx := t.Context()
-	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql", "00006_arena_readiness.sql", "00007_test_match_scope.sql", "00008_admission_receipts.sql"} {
 		migration, err := os.ReadFile("../../migrations/" + name)
 		must(t, err)
 		up, _, ok := strings.Cut(string(migration), "-- +goose Down")
@@ -523,8 +544,10 @@ func TestRevokedGameServerCannotActOnAssignedMatches(t *testing.T) {
 	must(t, err)
 	must(t, serverService.Heartbeat(ctx, server))
 	for range 2 {
-		_, err = serverService.AddArena(ctx, server, "sumo", uuid.NewString())
+		arenaID, addErr := serverService.AddArena(ctx, server, "sumo", uuid.NewString())
+		err = addErr
 		must(t, err)
+		must(t, serverService.SetArenaReady(ctx, server, arenaID, true))
 	}
 	var season uuid.UUID
 	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
@@ -538,6 +561,10 @@ func TestRevokedGameServerCannotActOnAssignedMatches(t *testing.T) {
 		must(t, err)
 		must(t, matchService.Accept(ctx, m.ID, a))
 		must(t, matchService.Accept(ctx, m.ID, b))
+		for _, pid := range []uuid.UUID{a, b} {
+			_, err = db.Exec(ctx, "INSERT INTO match_admissions(match_id,player_id,server_id,ely_uuid) VALUES($1,$2,$3,$4)", m.ID, pid, server, uuid.New())
+			must(t, err)
+		}
 		eventID := uuid.New()
 		must(t, serverService.RecordMatchEvent(ctx, m.ID, server, a, eventID, "match.player_connected", nil))
 		must(t, serverService.RecordMatchEvent(ctx, m.ID, server, b, uuid.New(), "match.player_connected", nil))
@@ -650,7 +677,7 @@ func TestRevokedGameServerCannotActOnAssignedMatches(t *testing.T) {
 func TestServerRevocationWinsAgainstCallbackWaitingOnMatchLock(t *testing.T) {
 	db := database(t)
 	ctx := t.Context()
-	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql"} {
+	for _, name := range []string{"00002_integrity.sql", "00004_match_queue_integrity.sql", "00005_server_credential_revocation.sql", "00006_arena_readiness.sql", "00007_test_match_scope.sql", "00008_admission_receipts.sql"} {
 		migration, err := os.ReadFile("../../migrations/" + name)
 		must(t, err)
 		up, _, ok := strings.Cut(string(migration), "-- +goose Down")
@@ -666,8 +693,9 @@ func TestServerRevocationWinsAgainstCallbackWaitingOnMatchLock(t *testing.T) {
 	server, _, err := serverService.Register(ctx, region, "127.0.0.1", []string{"sumo"}, 1)
 	must(t, err)
 	must(t, serverService.Heartbeat(ctx, server))
-	_, err = serverService.AddArena(ctx, server, "sumo", "race")
+	arenaID, err := serverService.AddArena(ctx, server, "sumo", "race")
 	must(t, err)
+	must(t, serverService.SetArenaReady(ctx, server, arenaID, true))
 	var season, a, b uuid.UUID
 	must(t, db.QueryRow(ctx, "SELECT id FROM seasons WHERE status='ACTIVE'").Scan(&season))
 	for _, id := range []*uuid.UUID{&a, &b} {

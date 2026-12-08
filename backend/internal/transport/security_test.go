@@ -2,6 +2,7 @@ package transport
 
 import (
 	"github.com/farin-works/luminants/backend/internal/config"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -44,6 +45,31 @@ func TestProductionMetrics(t *testing.T) {
 	h.metrics(w, r)
 	if w.Code != 200 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestDevEndpointRejectsExternalAndWrongCredential(t *testing.T) {
+	dev := &DevAPI{Token: "distinct-operator-development-token-012345"}
+	handler := dev.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		addr, token string
+		want        int
+	}{
+		{"192.168.0.3:42000", dev.Token, 403},
+		{"127.0.0.1:42000", "", 401},
+		{"127.0.0.1:42000", "wrong", 401},
+		{"127.0.0.1:42000", dev.Token, 204},
+	} {
+		req := httptest.NewRequest("POST", "/v1/test-bots", nil)
+		req.RemoteAddr = tc.addr
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s: %d want %d", tc.addr, rec.Code, tc.want)
+		}
 	}
 }
 func FuzzDecode(f *testing.F) {
