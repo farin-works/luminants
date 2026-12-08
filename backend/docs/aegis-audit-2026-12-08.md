@@ -23,6 +23,7 @@ The broader uncommitted Aegis hardening includes: single-use Ely.by challenges, 
 - Five-second fuzz campaigns for transport `FuzzDecode` and netpolicy `FuzzClientIP` passed; no crashes were observed.
 - Pinned scanners: govulncheck 1.10.0 (advisory DB 2026-12-04), gosec 2.30.0, staticcheck 0.8.2, golangci-lint 2.15.0, OSV-Scanner 2.7.1: no reported Go vulnerabilities or static findings in this checkout. Gitleaks 8.30.1 checked all 106 accessible commits without detected leaks. Its current nonignored backend source scan passed with exact known-example allowlists.
 - `git diff --check`, Compose configuration validation, and shell syntax checks passed.
+- Trivy 0.77.0 (pinned Go module) passed `trivy config --severity HIGH,CRITICAL --exit-code 1 deployments/Dockerfile` with zero findings. Image vulnerability scanning for `alpine:3.22` was attempted but not completed: the initial 144 MiB vulnerability database download did not finish in the available local run. **No OS/image CVE clearance is claimed.**
 
 ## Remaining trust and deployment work
 

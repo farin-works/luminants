@@ -19,7 +19,7 @@ gosec ./cmd/... ./internal/...
 staticcheck ./...
 golangci-lint run
 osv-scanner scan source --lockfile go.mod
-(cd .. && gitleaks git --redact=100 --log-opts='--all' .)
+(cd .. && gitleaks git --redact=100 --config "$PWD/backend/.gitleaks.toml" --log-opts='--all' .)
 # Scan the current tracked and untracked non-ignored source, while excluding
 # developer .env files and other paths ignored by Git. A separate temporary
 # copy prevents a scanner from reading local secrets outside the source set.
