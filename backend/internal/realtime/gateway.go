@@ -73,9 +73,10 @@ type identity struct {
 	token  string
 }
 
-// reserve bounds both total and per-address upgraded connections. RemoteAddr is
-// the transport peer, not an untrusted forwarded header.
+// reserve bounds both total and per-source upgraded connections. IPv6 /64
+// prefixes share a budget so interface-ID rotation cannot evade admission.
 func (g *Gateway) reserve(addr string) bool {
+	addr = netpolicy.BudgetKey(addr)
 	g.admissionMu.Lock()
 	defer g.admissionMu.Unlock()
 	if g.closing.Load() || g.active.Load() >= g.MaxConns || g.perIP[addr] >= g.MaxPerIP {
@@ -89,6 +90,7 @@ func (g *Gateway) reserve(addr string) bool {
 	return true
 }
 func (g *Gateway) release(addr string) {
+	addr = netpolicy.BudgetKey(addr)
 	g.admissionMu.Lock()
 	defer g.admissionMu.Unlock()
 	g.active.Add(-1)
@@ -117,6 +119,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.ClientIP != nil {
 		addr = g.ClientIP(r)
 	}
+	addr = netpolicy.BudgetKey(addr)
 	if !g.reserve(addr) {
 		http.Error(w, "realtime connection limit reached", http.StatusServiceUnavailable)
 		return

@@ -212,7 +212,7 @@ func (h *Handler) rateLimit(scope string, count int64, window time.Duration) fun
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			addr := netpolicy.ClientIP(r, h.Config.TrustedProxyCIDRs)
-			key := "rate:api:" + scope + ":" + addr
+			key := "rate:api:" + scope + ":" + netpolicy.BudgetKey(addr)
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			n, err := h.Store.Redis.Eval(ctx, lua, []string{key}, window.Milliseconds()).Int64()
 			cancel()
