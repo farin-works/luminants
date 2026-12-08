@@ -8,8 +8,50 @@ group = project.maven_group
 base.archivesName = project.archives_base_name
 
 repositories {
+    // Loom's include task needs a module identity, not a raw file dependency.
+    // The three normalized FFmpeg archives are generated before resolution.
+    flatDir {
+        dirs layout.buildDirectory.dir('generated/normalized-ffmpeg')
+        content { includeGroup 'org.luminants.normalized' }
+    }
     maven { url 'https://maven.wispforest.io' }
     mavenCentral()
+}
+
+// Fabric Loader treats the original upstream FFmpeg version "7.1-1.5.11"
+// as a non-SemVer string, making dependency preference lexicographic. Keep
+// Maven coordinates unchanged, but supply the three FFmpeg archives to Loom
+// as actual nested Fabric mods with an unambiguous semantic version.
+configurations {
+    upstreamFfmpegBase { transitive = false }
+    upstreamFfmpegLinux { transitive = false }
+    upstreamFfmpegWindows { transitive = false }
+}
+
+dependencies {
+    upstreamFfmpegBase 'org.bytedeco:ffmpeg:7.1-1.5.11'
+    upstreamFfmpegLinux 'org.bytedeco:ffmpeg:7.1-1.5.11:linux-x86_64'
+    upstreamFfmpegWindows 'org.bytedeco:ffmpeg:7.1-1.5.11:windows-x86_64'
+}
+
+def normalizedFfmpegVersion = '7.1.0+bytedeco.1.5.11'
+def normalizedFfmpeg = tasks.register('normalizeNestedFfmpeg', Exec) {
+    def destination = layout.buildDirectory.dir('generated/normalized-ffmpeg')
+    inputs.files(configurations.upstreamFfmpegBase, configurations.upstreamFfmpegLinux,
+            configurations.upstreamFfmpegWindows)
+    inputs.file('scripts/normalize_ffmpeg_jij.py')
+    outputs.files(
+            destination.map { it.file("ffmpeg-${normalizedFfmpegVersion}.jar") },
+            destination.map { it.file("ffmpeg-${normalizedFfmpegVersion}-linux-x86_64.jar") },
+            destination.map { it.file("ffmpeg-${normalizedFfmpegVersion}-windows-x86_64.jar") }
+    )
+    doFirst {
+        commandLine('python3', 'scripts/normalize_ffmpeg_jij.py',
+                destination.get().asFile.absolutePath,
+                configurations.upstreamFfmpegBase.singleFile.absolutePath,
+                configurations.upstreamFfmpegLinux.singleFile.absolutePath,
+                configurations.upstreamFfmpegWindows.singleFile.absolutePath)
+    }
 }
 
 dependencies {
@@ -28,10 +70,14 @@ dependencies {
     implementation('org.bytedeco:javacpp:1.5.11') { transitive = false }
     include 'org.bytedeco:javacpp:1.5.11'
     implementation('org.bytedeco:ffmpeg:7.1-1.5.11') { transitive = false }
-    include 'org.bytedeco:ffmpeg:7.1-1.5.11'
     for (platform in ['linux-x86_64', 'windows-x86_64']) {
         include "org.bytedeco:javacpp:1.5.11:${platform}"
-        include "org.bytedeco:ffmpeg:7.1-1.5.11:${platform}"
+    }
+    for (platform in ['', 'linux-x86_64', 'windows-x86_64']) {
+        def classifier = platform.isEmpty() ? '' : ":${platform}"
+        include("org.luminants.normalized:ffmpeg:${normalizedFfmpegVersion}${classifier}") {
+            transitive = false
+        }
     }
     // Minecraft 26.2's remapped test classes expose owo's injected Endec
     // interfaces; Fabric normally discovers this from owo's nested JARs.
@@ -79,4 +125,8 @@ processResources {
 tasks.named('jar') {
     from('LICENSE') { into '' }
     from('THIRD_PARTY_NOTICES.md') { into '' }
+}
+
+tasks.named('processIncludeJars') {
+    dependsOn normalizedFfmpeg
 }
