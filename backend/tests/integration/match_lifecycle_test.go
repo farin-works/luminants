@@ -84,6 +84,11 @@ func TestMatchLifecycle(t *testing.T) {
 	if len(assignments) != 1 || assignments[0].MatchID != m.ID || assignments[0].BestOf != 5 || len(assignments[0].Participants) != 2 || assignments[0].ArenaName != "test" {
 		t.Fatalf("assignments: %+v", assignments)
 	}
+	// A server may only re-advertise an arena after the reservation has
+	// been released and the underlying world cleaned and revalidated.
+	if e = gs.SetArenaReady(ctx, server, arenaID, true); !errors.Is(e, matches.ErrConflict) {
+		t.Fatalf("reserved arena was made AVAILABLE: %v", e)
+	}
 	for _, p := range assignments[0].Participants {
 		if p.ElyUUID == nil || *p.ElyUUID != identities[p.PlayerID] {
 			t.Fatalf("identity mismatch: %+v", p)

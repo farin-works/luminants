@@ -148,18 +148,47 @@ func (s *Service) SetArenaReady(ctx context.Context, server, arena uuid.UUID, re
 	if ready {
 		status = "AVAILABLE"
 	}
-	tag, err := s.db.Exec(ctx, `UPDATE arenas a SET status=$3
-	FROM game_servers g
-	WHERE a.id=$2 AND a.server_id=$1 AND g.id=a.server_id AND g.revoked_at IS NULL
-	  AND a.status IN ('DISABLED','AVAILABLE')
-	  AND NOT EXISTS(SELECT 1 FROM arena_reservations r WHERE r.arena_id=a.id AND r.released_at IS NULL)`, server, arena, status)
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// The scheduler locks game_servers and arenas in that order. Locking the
+	// same rows here prevents readiness racing a just-created reservation:
+	// each query uses a fresh READ COMMITTED snapshot after prior locks settle.
+	var id uuid.UUID
+	if err = tx.QueryRow(ctx, `SELECT id FROM game_servers WHERE id=$1 AND revoked_at IS NULL FOR SHARE`, server).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnauthorized
+		}
+		return err
+	}
+	var current string
+	err = tx.QueryRow(ctx, `SELECT status FROM arenas WHERE id=$1 AND server_id=$2 FOR UPDATE`, arena, server).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return matches.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if current != "DISABLED" && current != "AVAILABLE" {
+		return matches.ErrConflict
+	}
+	var reserved bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arena_reservations WHERE arena_id=$1 AND released_at IS NULL)`, arena).Scan(&reserved); err != nil {
+		return err
+	}
+	if reserved {
+		return matches.ErrConflict
+	}
+	tag, err := tx.Exec(ctx, "UPDATE arenas SET status=$2 WHERE id=$1", arena, status)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return matches.ErrConflict
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // Drain prevents new allocations while preserving already assigned matches.
