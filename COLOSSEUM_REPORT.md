@@ -39,7 +39,7 @@ Arena registration is idempotent. Revoked servers are rejected; drain/resume use
 
 Development bots are disabled in production and require `APP_ENV=test`, an exclusively loopback listener, `DEV_BOTS_ENABLED=true` and an independent strong `DEV_BOT_TOKEN`. The dev API creates a synthetic profile with a five-minute expiry, 16-bot ceiling and requestId-based idempotency. A targeted match can be created with `targetPlayerId`, or a bot can enter the separate dev test queue and be paired only with a real player who explicitly opts into that test queue via an operator action. TEST matches reserve test-only arena slots, never change public ratings or enter normal leaderboards/history. See `backend/docs/dev-test-bots.md` for exact curl commands, modes and cleanup.
 
-Purpur uses a real physical **Mannequin LivingEntity** for test-only passive/basic behavior and supports forfeit/disconnect simulation. A Mannequin is **not** a Bukkit Player, fake Ely.by profile or a perfect representation of Minecraft PvP physics. Its knockback, damage and movement require a real EULA-approved server smoke test.
+Purpur uses a real physical **Mannequin LivingEntity** for test-only passive/basic behavior and supports forfeit/disconnect simulation. A Mannequin is **not** a Bukkit Player, fake Ely.by profile or a perfect representation of Minecraft PvP physics. Its knockback, damage and movement require a real EULA-approved server smoke test. Simultaneous Sumo falls in one adjudication tick trigger a replay of that round without awarding either participant a point.
 
 ## Client/server contract
 
@@ -59,14 +59,20 @@ A live Ely.by-authenticated client-to-Purpur match and visual in-game HUD checks
 
 - Backend `go test ./...`, `go test -race ./...`, `go vet ./...` passed; prior to the last small reconnect-snapshot change, e2e/integration tests also ran against **isolated PostgreSQL 17 and Redis 7**. Those disposable test containers were stopped afterward. Follow-up Go tests/vet compile clean; the last snapshot assertion was **not rerun against a database**.
 - Purpur plugin compiled successfully with verified Temurin Java 25; Gradle build and dedicated series/filesystem safety policy checks passed.
+- Server callback tests use a loopback mock backend to simulate HTTP 503, durable replay with the **same eventId** after an acknowledgement crash window, two-event batch advancement and invalid/symlinked/oversized journal rejection. Event writes use a bounded asynchronous persistence queue to avoid gameplay-thread fsync.
+- The final server plugin JAR SHA-256 is `83a28c94f2b9da52d98afe0c8f108c00da7272eca108fcfbc953185e37d8546b`. The last Java 25 Gradle build, including `policyTest`, passed after the quarantine teleport fix.
 - Launcher: Rust **84 unit + 1 integration** tests, `cargo fmt --check`, **44 frontend tests** and `pnpm build` passed at the time of the report; a new embedded Fabric artifact requires fresh verification.
 
 ## Security review and remaining acceptance gates
 
 Implemented protections include separation of bootstrap/server/dev credentials, explicit test scope, real provider identity comparison, one-use permits, durable admission receipts, arena ownership fencing, size-checked game payloads, defensive map source paths, WorldEdit dependency hashing and backend event idempotency.
 
-**Production approval is blocked** pending a live Ely.by-authenticated client-to-Purpur login, actual Sumo import/spawn/kill-plane testing, physical Mannequin knockback verification, repeated world reset/cancellation/crash recovery, two simultaneous arenas, spectator quarantine testing, sustained TPS/MSPT/FPS measurements, acceptance/decline/reconnect timing, critical event persistence during backend outages, replay attempts and real Elo progression with an isolated test season. Public Sumo-map redistribution permission is also outstanding.
+**Production approval is blocked** pending a live Ely.by-authenticated client-to-Purpur login (including validation of the version-specific encrypted-connection access), actual Sumo import/spawn/kill-plane testing, physical Mannequin knockback verification, repeated world reset/cancellation/crash recovery, two simultaneous arenas, spectator quarantine testing, sustained TPS/MSPT/FPS measurements, acceptance/decline/reconnect timing, a **live** backend-outage journal/replay test and real Elo progression with an isolated test season. Live Windows packaging/runtime compatibility is likewise unverified. Public Sumo-map redistribution permission is also outstanding.
 
 Test-only dev equipment and behavior, one Purpur instance with multiple 1v1 worlds, Mannequin rather than a true Player bot, normalized Sumo placement and early/late disconnected result behavior are **engineering decisions made without additional user approval**. They should be revised after live balance and safety verification.
 
 No commit was pushed or released.
+
+## Logical commits
+
+Key changes: backend test-match scoping and admission, Purpur plugin and arena lifecycle, match scores, reconnect snapshots, atomic readiness, durable callbacks and quarantine admission. Historical Git IDs must be resolved through the rewritten history.
