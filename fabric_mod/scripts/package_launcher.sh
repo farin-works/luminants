@@ -9,6 +9,11 @@ if [ -z "$(printenv JAVA_HOME 2>/dev/null || true)" ]; then
     echo "Set JAVA_HOME to a Java 25 JDK before packaging Luminants." >&2
     exit 2
 fi
+if [ ! -x "$JAVA_HOME/bin/java" ] || [ ! -x "$JAVA_HOME/bin/javac" ] || \
+    ! "$JAVA_HOME/bin/javac" -version 2>&1 | grep -Eq '^javac 25([.]|$)'; then
+    echo "JAVA_HOME must point to a complete Java 25 JDK (including javac)." >&2
+    exit 2
+fi
 
 # Fabric UI is native owo-ui; packaging must not require Node.js or pnpm.
 # A clean build also guarantees old browser assets cannot survive from output.
@@ -22,6 +27,9 @@ fi
 jar="build/libs/luminants-fabric-$version.jar"
 target="../launcher/src-tauri/resources/luminants-fabric.jar"
 test -f "$jar"
+# Compare Minecraft's font definition, Inter bytes, and fallback to the current
+# source resources. A stale Gradle output must never be released silently.
+python3 scripts/verify_font_bundle.py --source src/main/resources --jar "$jar"
 mkdir -p ../launcher/src-tauri/resources
 cp "$jar" "$target"
 
@@ -65,5 +73,11 @@ manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\
 print("Bundled Fabric JAR:", jar, "revision:", manifest["revision"],
       "size:", len(data), "SHA-512:", new_digest)
 PY
+
+python3 scripts/verify_font_bundle.py \
+    --source src/main/resources \
+    --jar "$jar" \
+    --embedded "$target" \
+    --manifest ../launcher/src/assets/manifest.json
 
 echo "Launcher manifest and embedded JAR are synchronized. Rebuild the Launcher to distribute them."
