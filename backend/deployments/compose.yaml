@@ -12,7 +12,10 @@ services:
       ELYBY_SESSION_URL: ${ELYBY_SESSION_URL:-https://authserver.ely.by}
       AUTH_CHALLENGE_TTL: ${AUTH_CHALLENGE_TTL:-30s}
       SESSION_TTL: ${SESSION_TTL:-15m}
+      SESSION_PROOF_TTL: ${SESSION_PROOF_TTL:-24h}
       SERVER_API_KEY: ${SERVER_API_KEY:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       MATCH_ACCEPT_TIMEOUT: ${MATCH_ACCEPT_TIMEOUT:-15s}
       MATCH_JOIN_TIMEOUT: ${MATCH_JOIN_TIMEOUT:-30s}
       MATCH_QUEUE_TTL: ${MATCH_QUEUE_TTL:-5m}
@@ -24,6 +27,10 @@ services:
       RATING_HIGH_ELO_THRESHOLD: ${RATING_HIGH_ELO_THRESHOLD:-2000}
       MATCH_HISTORY_LIMIT: ${MATCH_HISTORY_LIMIT:-30}
       LUMINANT_TOP_LIMIT: ${LUMINANT_TOP_LIMIT:-1000}
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 512m
+    cpus: 2.0
     ports:
       - '127.0.0.1:${HTTP_PORT:-8080}:8080'
     depends_on:
@@ -38,8 +45,19 @@ services:
       retries: 5
       start_period: 20s
     restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
   postgres:
     image: postgres:17.7-alpine
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
     environment:
       POSTGRES_USER: luminants
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
@@ -57,7 +75,13 @@ services:
     restart: unless-stopped
   redis:
     image: redis:7.4.7-alpine
-    command: [redis-server, --save, '', --appendonly, 'no']
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    command: [redis-server, --save, '', --appendonly, 'no', --maxmemory, 256mb, --maxmemory-policy, noeviction]
     ports:
       - '127.0.0.1:${REDIS_PORT:-6379}:6379'
     healthcheck:

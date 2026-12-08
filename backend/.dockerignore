@@ -2,6 +2,11 @@
 .agents
 skills-lock.json
 .env
+.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 **/*_test.go
 README.md
 tests
