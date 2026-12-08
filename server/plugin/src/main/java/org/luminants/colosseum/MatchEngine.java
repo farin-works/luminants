@@ -191,7 +191,14 @@ final class MatchEngine implements Listener {
     @EventHandler(ignoreCancelled=true,priority=EventPriority.HIGHEST) public void move(PlayerMoveEvent e){
         Match m=match(e.getPlayer());
         if(m!=null&&m.active&&rules(m).lost(e.getTo()))sumoFall(m,m.side(e.getPlayer()));
-        if(!admitted(e.getPlayer())&&(e.getFrom().getX()!=e.getTo().getX()||e.getFrom().getY()!=e.getTo().getY()||e.getFrom().getZ()!=e.getTo().getZ()))e.setCancelled(true);
+        if(!admitted(e.getPlayer())&&(e.getFrom().getX()!=e.getTo().getX()||e.getFrom().getY()!=e.getTo().getY()||e.getFrom().getZ()!=e.getTo().getZ())){
+            // PlayerTeleportEvent also extends PlayerMoveEvent. Preserve the
+            // plugin's deliberate quarantine teleport during admission.
+            boolean quarantineTeleport=e instanceof PlayerTeleportEvent teleport
+                && teleport.getCause()==PlayerTeleportEvent.TeleportCause.PLUGIN
+                && e.getTo().equals(plugin.quarantine);
+            if(!quarantineTeleport)e.setCancelled(true);
+        }
     }
     @EventHandler public void place(BlockPlaceEvent e){e.setCancelled(true);}
     @EventHandler public void breakBlock(BlockBreakEvent e){e.setCancelled(true);}
