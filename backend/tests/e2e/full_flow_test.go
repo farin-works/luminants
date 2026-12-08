@@ -334,9 +334,20 @@ func TestFullFlow(t *testing.T) {
 		post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/player-connected", credential, map[string]any{"playerId": p.id, "eventId": uuid.New()}, 200)
 	}
 	post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/start", credential, map[string]any{}, 200)
+	post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/events", credential,
+		map[string]any{"eventId": uuid.New(), "type": "match.round_finished",
+			"data": map[string]any{"scoreA": 3, "scoreB": 1, "winnerId": a.id}}, 200)
 	finish := map[string]any{"winnerId": a.id, "reason": "NORMAL", "eventId": uuid.New()}
 	post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/finish", credential, finish, 200)
 	post(t, client, server.URL, "/internal/v1/matches/"+found.ID.String()+"/finish", credential, finish, 200)
+	result := get(t, client, server.URL, "/v1/matches/"+found.ID.String(), a.token, 200)
+	var scoreA, scoreB, rounds int
+	require(t, json.Unmarshal(result["scoreA"], &scoreA))
+	require(t, json.Unmarshal(result["scoreB"], &scoreB))
+	require(t, json.Unmarshal(result["roundsPlayed"], &rounds))
+	if scoreA != 3 || scoreB != 1 || rounds != 1 {
+		t.Fatalf("authoritative match score/round missing: %d:%d rounds %d", scoreA, scoreB, rounds)
+	}
 	var eloA, eloB int
 	require(t, store.DB.QueryRow(ctx, "SELECT elo FROM player_ratings WHERE player_id=$1 AND mode_id='sumo'", a.id).Scan(&eloA))
 	require(t, store.DB.QueryRow(ctx, "SELECT elo FROM player_ratings WHERE player_id=$1 AND mode_id='sumo'", b.id).Scan(&eloB))

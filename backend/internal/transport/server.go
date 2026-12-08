@@ -613,9 +613,31 @@ func (h *Handler) match(w http.ResponseWriter, r *http.Request) {
 		Fail(w, 503, "STORAGE_ERROR", "match events unavailable")
 		return
 	}
+	// Round scores are optional because older or infrastructure-failed matches
+	// may have no trustworthy final round event. Never invent them from winner
+	// or Elo. Invalid server event data must not make a match unreadable.
+	var scoreA, scoreB *int
+	var lastRound json.RawMessage
+	err = h.Store.DB.QueryRow(r.Context(), `SELECT payload FROM match_events
+	WHERE match_id=$1 AND event_type='match.round_finished'
+	ORDER BY created_at DESC,id DESC LIMIT 1`, id).Scan(&lastRound)
+	if err == nil {
+		var score struct {
+			A *int `json:"scoreA"`
+			B *int `json:"scoreB"`
+		}
+		if json.Unmarshal(lastRound, &score) == nil && score.A != nil && score.B != nil &&
+			*score.A >= 0 && *score.A <= 100 && *score.B >= 0 && *score.B <= 100 {
+			scoreA, scoreB = score.A, score.B
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		Fail(w, 503, "STORAGE_ERROR", "match scores unavailable")
+		return
+	}
 	reply := map[string]any{"matchId": id, "modeId": mode, "seasonId": season, "status": status,
 		"winnerId": winner, "serverId": server, "finishReason": reason, "createdAt": created,
 		"startedAt": started, "finishedAt": finished, "durationSeconds": duration, "roundsPlayed": rounds,
+		"scoreA": scoreA, "scoreB": scoreB,
 		"testMatch": scope == "TEST", "participants": participants, "eloBefore": selfBefore, "eloAfter": selfAfter}
 	if selfBefore != nil && selfAfter != nil {
 		reply["eloDelta"] = *selfAfter - *selfBefore

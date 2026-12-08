@@ -1884,6 +1884,11 @@ components:
           type: [integer, 'null']
         roundsPlayed:
           type: integer
+        scoreA:
+          type: [integer, 'null']
+          description: Last server-authoritative round score, null if no event was recorded
+        scoreB:
+          type: [integer, 'null']
         startedAt:
           type: [string, 'null']
           format: date-time
@@ -1909,6 +1914,8 @@ components:
       - eloAfter
       - durationSeconds
       - roundsPlayed
+      - scoreA
+      - scoreB
       - startedAt
       - finishedAt
     Session:
