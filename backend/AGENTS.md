@@ -31,3 +31,7 @@ Choose only relevant skills; verify a `SKILL.md` exists before using it. Router 
 ## Checks
 
 From `backend/`: `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`. Run DB/Redis integration tests only against disposable development resources. Update OpenAPI and contract docs when event shapes or endpoints change.
+
+## Security changes
+
+Read the project skill `.agents/skills/luminants-backend-security/SKILL.md` from the repository root and `backend/docs/security.md` and `backend/docs/threat-model.md` before changes to authorization, state transitions, storage, or transport.
