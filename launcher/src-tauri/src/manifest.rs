@@ -98,7 +98,7 @@ impl Manifest {
                 .revision
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || self.channel != "stable"
+            || !matches!(self.channel.as_str(), "stable" | "experimental")
             || !safe_version(&self.minecraft.version)
             || self.minecraft.loader != "fabric"
             || !safe_version(&self.minecraft.loader_version)
@@ -169,6 +169,19 @@ mod tests {
         assert_eq!(manifest.minecraft.java_major, 25);
         assert_eq!(manifest.mods.len(), 7);
         assert_eq!(manifest.security.asset_hosts, ["cdn.modrinth.com"]);
+    }
+
+    #[test]
+    fn only_explicitly_supported_release_channels_are_accepted() {
+        let mut manifest = bundled_manifest().unwrap();
+        for channel in ["stable", "experimental"] {
+            manifest.channel = channel.to_owned();
+            assert!(manifest.validate().is_ok(), "channel {channel} rejected");
+        }
+        for channel in ["", "beta", "Experimental", "experimental/../stable"] {
+            manifest.channel = channel.to_owned();
+            assert!(manifest.validate().is_err(), "channel {channel} accepted");
+        }
     }
 
     #[test]
