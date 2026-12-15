@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Luminants / In-game composition study — fictional preview</title>
+  <link rel="stylesheet" href="../src/styles/luminants.tokens.css">
+  <link rel="stylesheet" href="./preview.css">
+  <script src="./preview.js" defer></script>
+</head>
+<body data-view="lobby" data-skin="dark">
+  <div class="fixture-strip" role="note">
+    <span class="fixture-dot" aria-hidden="true"></span>
+    <strong>Локальный прототип</strong>
+    <span>Все игроки, результаты, статусы и числа вымышлены. Нет подключения к игре или API.</span>
+    <label class="scenario-control" for="scenario">Экран
+      <select id="scenario" aria-label="Выбрать тестовый сценарий">
+        <option value="lobby">Лобби</option>
+        <option value="modes">Выбор режима</option>
+        <option value="queue">Поиск матча</option>
+        <option value="match">Матч найден</option>
+        <option value="career">Карьера</option>
+        <option value="leaderboard">Рейтинг</option>
+        <option value="settings">Настройки</option>
+        <option value="reconnect">Переподключение</option>
+        <option value="hud">Боевой HUD</option>
+        <option value="result">Результат матча</option>
+        <option value="longname">Длинный ник</option>
+        <option value="error">Ошибка</option>
+        <option value="empty">Нет данных</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="app-shell">
+    <div class="arena-art" aria-hidden="true">
+      <div class="horizon"></div>
+      <div class="wall wall-left"></div>
+      <div class="wall wall-right"></div>
+      <div class="back-gate"><div class="gate-inner"></div></div>
+      <div class="floor"></div>
+      <div class="fog fog-left"></div>
+      <div class="fog fog-right"></div>
+      <div class="light-column"></div>
+      <div class="arena-title">LUMINANTS <span>ARENA / CONCEPT 26.2</span></div>
+    </div>
+    <div class="art-shade" aria-hidden="true"></div>
+
+    <header class="site-header">
+      <a class="brand" href="?scenario=lobby" aria-label="Luminants — вернуться в лобби" data-scenario="lobby">
+        <img src="../../assets/Luminants_logo.svg" alt="Luminants" width="198" height="36">
+      </a>
+      <nav class="main-nav" aria-label="Основная навигация">
+        <button class="nav-link is-current" data-scenario="lobby" data-nav="play" type="button">Играть</button>
+        <button class="nav-link" data-scenario="career" data-nav="career" type="button">Карьера</button>
+        <button class="nav-link" data-scenario="leaderboard" data-nav="leaderboard" type="button">Рейтинг</button>
+      </nav>
+      <div class="header-right">
+        <div class="network-state"><span class="network-dot" aria-hidden="true"></span><span id="network-label">Сеть / демо</span></div>
+        <button class="icon-button" id="skin-toggle" aria-label="Сменить условный скин: светлый или тёмный" title="Сменить условный скин" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2L17 7m-10 10-2.1 2.1M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/></svg>
+        </button>
+        <button class="icon-button" id="settings-open" aria-label="Открыть настройки" title="Настройки" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+        </button>
+        <div class="header-player"><span class="header-player-avatar" aria-hidden="true">A</span><span id="header-nickname">ARK / DEMO</span></div>
+      </div>
+    </header>
+
+    <main class="stage" id="main-content">
+      <section class="player-art" aria-label="Авторская условная 3D-сцена; не рендер Minecraft">
+        <div class="player-platform"></div>
+        <svg class="voxel-character" viewBox="0 0 440 680" role="img" aria-label="Фиктивный блочный персонаж для проверки читаемости тёмных и светлых скинов">
+          <defs>
+            <linearGradient id="coat-front" x1="0" x2=".85" y1="0" y2="1"><stop offset="0" stop-color="var(--skin-coat-hi)"/><stop offset="1" stop-color="var(--skin-coat)"/></linearGradient>
+          </defs>
+          <ellipse cx="230" cy="644" rx="134" ry="17" fill="var(--lm-bg)" opacity=".72"/>
+          <g class="character-body">
+            <path d="M151 413 222 428 215 603 142 575Z" fill="var(--skin-leg-side)"/>
+            <path d="M222 428 290 409 310 570 215 603Z" fill="var(--skin-leg)"/>
+            <path d="M142 568 216 594 215 619 136 602Z M215 594 311 560 320 593 217 623Z" fill="var(--skin-boot)"/>
+            <path d="M114 292 152 275 162 454 122 479 105 443Z" fill="var(--skin-coat-hi)"/>
+            <path d="M98 294 114 292 122 479 88 447Z" fill="var(--skin-coat)"/>
+            <path d="M296 260 343 276 365 428 327 456 291 416Z" fill="var(--skin-coat)"/>
+            <path d="M343 276 372 309 390 419 365 428Z" fill="var(--skin-coat-hi)"/>
+            <path d="M161 250 300 244 314 428 221 460 146 428Z" fill="url(#coat-front)"/>
+            <path d="M146 274 161 250 221 460 146 428Z" fill="var(--skin-coat-side)" opacity=".82"/>
+            <path d="M176 291 241 301 243 423 188 408Z" fill="var(--skin-detail)" opacity=".7"/>
+            <path d="M241 301 288 289 289 412 243 423Z" fill="var(--skin-panel)"/>
+            <path d="M179 313 278 320" stroke="var(--skin-stitch)" stroke-width="5" opacity=".5"/>
+            <path d="M193 375 274 368" stroke="var(--skin-stitch)" stroke-width="3" opacity=".58"/>
+            <path d="M170 234 218 257 290 237 251 207Z" fill="var(--skin-collar)"/>
+            <path d="M171 92 256 58 308 91 307 219 222 251 155 217Z" fill="var(--skin-face)"/>
+            <path d="M155 110 171 92 222 119 222 251 155 217Z" fill="var(--skin-face-side)"/>
+            <path d="M222 119 308 91 307 219 222 251Z" fill="var(--skin-face)"/>
+            <path d="M164 98 196 64 268 49 320 87 307 131 266 121 260 98 222 114 186 123Z" fill="var(--skin-hair)"/>
+            <path d="M222 114 266 98 307 109 307 131 222 146Z" fill="var(--skin-hair-hi)"/>
+            <path d="M243 172 258 166 257 178 242 184Z M278 160 291 157 290 169 276 174Z" fill="var(--skin-eye)"/>
+            <path d="M245 207 275 198" stroke="var(--skin-face-side)" stroke-width="4" opacity=".75"/>
+            <path d="M188 475 285 454" stroke="var(--lm-accent)" stroke-width="3" opacity=".6"/>
+            <path d="M323 284 357 306" stroke="var(--skin-stitch)" stroke-width="5"/>
+            <path d="M121 354 146 350" stroke="var(--skin-stitch)" stroke-width="5"/>
+          </g>
+        </svg>
+        <div class="scene-label"><span class="scene-line" aria-hidden="true"></span> Условная блочная модель <span>STATIC CONCEPT</span></div>
+      </section>
+
+      <section class="hero-copy" aria-labelledby="mode-title">
+        <div class="eyebrow"><span class="slice-glyph" aria-hidden="true"></span><span id="hero-eyebrow">Рейтинговая дуэль / пример</span></div>
+        <div class="title-window"><h1 id="mode-title">BOXING</h1></div>
+        <p class="mode-english" id="mode-subtitle">БОКС • ДО 100 ПОПАДАНИЙ</p>
+        <p class="mode-description" id="mode-description">Точная дистанция, ритм и контроль. Каждый удар приближает к победе.</p>
+        <button class="mode-selector" type="button" id="mode-selector" aria-expanded="false" aria-controls="mode-panel">
+          <span class="selector-mark" aria-hidden="true"></span><span id="mode-selector-label">Выбрать режим</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
+        </button>
+        <div class="rank-summary"><span class="rank-bar" aria-hidden="true"></span><div><span class="micro-label">Рейтинг режима / вымышленный</span><div class="rank-value"><strong id="rank-name">Дуэлянт</strong><span id="rank-elo">1534 Elo</span></div></div></div>
+        <div class="hero-actions"><button class="cta" type="button" id="queue-action"><span id="queue-action-label">Найти матч</span><span aria-hidden="true">↗</span></button><span class="queue-time" id="queue-time" aria-label="Вымышленный таймер очереди" hidden>00:42</span></div>
+        <p class="action-note" id="action-note">Одиночная очередь. Без группы и приглашённых игроков.</p>
+      </section>
+
+      <aside class="profile-aside" aria-label="Профиль (вымышленный)">
+        <p class="micro-label">Профиль <span class="aside-small">/ ДЕМО</span></p>
+        <div class="profile-portrait" aria-hidden="true"><span>A</span><i></i></div>
+        <h2 id="profile-nickname">ARK / DEMO</h2>
+        <p class="aside-subtext">Профиль не подключён</p>
+        <div class="profile-divider"></div>
+        <div class="profile-stat"><span>Текущий режим</span><strong id="profile-mode">Boxing</strong></div>
+        <div class="profile-stat"><span>Рейтинг</span><strong id="profile-elo">1534</strong></div>
+        <div class="profile-stat"><span>Победы</span><strong id="profile-wins">24</strong></div>
+      </aside>
+
+      <section class="mode-panel" id="mode-panel" aria-label="Выберите режим" hidden>
+        <div class="panel-heading"><div><span class="micro-label">Режимы / каждый имеет свой Elo</span><h2>Выбрать дуэль</h2></div><button type="button" class="close-button" id="mode-close" aria-label="Закрыть список режимов">×</button></div>
+        <div id="mode-options" class="mode-options" role="group" aria-label="Доступные режимы"></div>
+      </section>
+
+      <section class="content-drawer" id="content-drawer" aria-labelledby="drawer-title" hidden>
+        <div class="panel-heading"><div><span class="micro-label" id="drawer-kicker">Демо-данные</span><h2 id="drawer-title">Карьера</h2></div><button type="button" class="close-button" id="drawer-close" aria-label="Закрыть панель">×</button></div>
+        <div id="drawer-body"></div>
+      </section>
+
+      <section class="hud-layout" id="hud-layout" aria-label="Схематический HUD боя" hidden>
+        <div class="hud-score"><span>BOXING <small>ПОПАДАНИЯ / ДЕМО</small></span><div><strong>63</strong><span class="hud-versus">:</span><strong>48</strong></div><span>01:38 <small>ПРОШЕДШЕЕ ВРЕМЯ / ДЕМО</small></span></div>
+        <div class="crosshair" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+        <div class="hud-left"><span class="hud-accent"></span><div class="hud-name">ARK / DEMO</div><strong>63 <small>ПОПАДАНИЯ</small></strong><div class="hud-detail">Подтверждённый счёт / пример</div></div>
+        <div class="hud-right"><div class="hud-name">Opponent / demo</div><strong>48 <small>ПОПАДАНИЙ</small></strong><div class="hud-detail">Статус подтверждает только сервер</div></div>
+
+      </section>
+      <section class="result-layout" id="result-layout" aria-label="Вымышленный результат" hidden>
+        <div class="result-heading"><span class="eyebrow">Результат / фиксированный пример</span><h2>ПОБЕДА</h2><p>Матч завершён · подтверждение сервера здесь имитируется</p></div>
+        <div class="result-metrics"><div><span>Счёт</span><strong>100 : 87</strong></div><div><span>Рейтинг режима</span><strong>+18 Elo</strong></div><div><span>Итоговый Elo</span><strong>1552</strong></div></div>
+        <button class="cta" type="button" data-scenario="lobby">Вернуться в лобби <span aria-hidden="true">↗</span></button>
+      </section>
+      <section class="blocking-state" id="blocking-state" aria-labelledby="blocking-title" hidden>
+        <div class="blocking-mark" aria-hidden="true"><span></span><span></span></div>
+        <span class="micro-label" id="blocking-kicker">Соединение / демо</span>
+        <h2 id="blocking-title">Восстановление соединения</h2>
+        <p id="blocking-description">Демонстрация потери связи с игровым сервером. Результат матча здесь не вычисляется.</p>
+        <button class="cta" type="button" data-scenario="lobby">Вернуться в меню <span aria-hidden="true">↗</span></button>
+      </section>
+    </main>
+
+    <footer class="site-footer"><span class="footer-rule"></span><span id="footer-status">ЛОББИ / ДЕМОНСТРАЦИЯ</span><span class="footer-right">DESIGN STUDY <span>·</span> 26.2 <span>·</span> НЕ ИГРОВОЙ КЛИЕНТ</span></footer>
+  </div>
+
+  <dialog class="match-dialog" id="match-dialog" aria-labelledby="match-title" aria-describedby="match-description">
+    <div class="dialog-heading"><span class="eyebrow">Очередь / фиктивная демонстрация</span><button type="button" class="close-button" id="match-close" aria-label="Закрыть окно матча">×</button></div>
+    <h2 id="match-title">МАТЧ НАЙДЕН</h2><p id="match-description">BOXING · пример принятия дуэли. Реальные приглашения не отправляются.</p>
+    <div class="duel-pair"><div class="duel-player"><span class="duel-icon">A</span><span>ARK / DEMO</span><small>ДУЭЛЯНТ · 1534 ELO</small></div>
+      <div class="duel-slices" aria-hidden="true"><i></i><i></i></div>
+      <div class="duel-player duel-opponent"><span class="duel-icon">?</span><span>СОПЕРНИК</span><small>Данные пока скрыты</small></div></div>
+    <p class="match-timer">Осталось <strong>00:22</strong> <span>· фиксированный пример, не обратный отсчёт</span></p>
+    <div class="dialog-actions"><button type="button" class="secondary" id="match-decline">Отклонить</button><button type="button" class="cta" id="match-accept">Принять матч <span aria-hidden="true">↗</span></button></div>
+  </dialog>
+
+  <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
+    <div class="panel-heading"><div><span class="micro-label">Интерфейс / локальные настройки</span><h2 id="settings-title">Настройки</h2></div><button type="button" class="close-button" id="settings-close" aria-label="Закрыть настройки">×</button></div>
+    <div class="settings-content"><label for="ui-scale">Масштаб условного HUD <strong id="scale-label">100%</strong></label><input id="ui-scale" type="range" min="85" max="115" step="5" value="100">
+      <label class="check-row"><input type="checkbox" id="reduce-effects">Отключить декоративное движение в прототипе</label>
+      <p>Эти параметры меняют только локальный HTML-превью. Настройки Minecraft не затрагиваются.</p></div>
+    <button type="button" class="cta" id="settings-done">Готово <span aria-hidden="true">↗</span></button>
+  </dialog>
+  <div class="sr-only" id="announcement" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

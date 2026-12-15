@@ -1,5 +1,5 @@
 /**
- * Luminants shared design tokens v1.1 — Launcher, future Fabric UI and web.
+ * Luminants shared design tokens v2.0 — Launcher, Fabric UI and web.
  * Authority: luminants-design-kit/DESIGN.md, original brand SVG and motion.
  * Canonical copy lives in luminants-design-kit; keep launcher copy identical.
  * Import before application/component styles. Current theme is dark-only.
@@ -89,6 +89,21 @@
   --lm-action-menu-size: 56px;
   --lm-social-dock-width: 54px;
   --lm-settings-width: 480px;
+
+  /* Game-only layout at 1920 × 1080 reference coordinates. */
+  --lm-game-safe-x: 80px;
+  --lm-game-safe-y: 48px;
+  --lm-game-grid-columns: 12;
+  --lm-game-grid-gap: 24px;
+  --lm-game-nav-height: 72px;
+  --lm-game-action-height: 64px;
+  --lm-game-target-min: 48px;
+  --lm-game-mode-title: 64px;
+  --lm-game-hud-height: 64px;
+  --lm-game-modal-width: 640px;
+  --lm-game-arena-near: #24242c;
+  --lm-game-arena-far: #15151b;
+  --lm-game-arena-rim: #50515c;
 
   /* Motion */
   --lm-motion-press: 120ms;
