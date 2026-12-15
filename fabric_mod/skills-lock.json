@@ -1,0 +1,53 @@
+{
+  "skills": {
+    "animation-systems": {
+      "commit": "bee4cfce58544ee4cb602cd12a4be61ee8956886",
+      "computedHash": "127ed7bab4a0aaf00a7a23ca881535f9790fe58bf555b763464b1d7d493a34e9",
+      "installMode": "copy",
+      "skillPath": "skills/game/client-engine/animation-systems/SKILL.md",
+      "source": "j4flmao/agent-skills",
+      "sourceType": "github"
+    },
+    "fabric": {
+      "commit": "ffa1f904012f48f5bdf34ebb692daa09c778d47f",
+      "computedHash": "b8822ff56e4962bf165e9dd520863f8517c66f5041bf48131b726673dc6c96d3",
+      "installMode": "copy",
+      "skillPath": "skills/fabric/SKILL.md",
+      "source": "hairyf/skills",
+      "sourceType": "github"
+    },
+    "game-ui-ux": {
+      "commit": "b673603e9cbb12c02bf8efe8f21881bbfeeae2e5",
+      "computedHash": "f28b9259f5970cc366da9af0ec321a4eb050debc4105d2968939b43333dcd227",
+      "installMode": "copy",
+      "skillPath": "skills/disciplines/game-ui-ux/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
+    "gamedev-ui-designer": {
+      "commit": "1ec60d3ba6585021c8d16a5c6db77c8c14425d9e",
+      "computedHash": "cf28c83aa1b35a0732ea1fd200cc7d2c7bfbc4c0bf91897365ab7f03c8a67b26",
+      "installMode": "copy",
+      "skillPath": "skills/gamedev-ui-designer/SKILL.md",
+      "source": "bindaksu/gamedev-skills",
+      "sourceType": "github"
+    },
+    "minecraft-modding": {
+      "commit": "ffa1f904012f48f5bdf34ebb692daa09c778d47f",
+      "computedHash": "03d3d244c5421867b917c80f9f166972e40485abf572e81b39fc27d2f00935a5",
+      "installMode": "copy",
+      "skillPath": "skills/minecraft-modding/SKILL.md",
+      "source": "hairyf/skills",
+      "sourceType": "github"
+    },
+    "performance-optimization": {
+      "commit": "b673603e9cbb12c02bf8efe8f21881bbfeeae2e5",
+      "computedHash": "7aaf85b65b68260b20be3b740aacddb15b610f9409387c5444d68bcbf54185e2",
+      "installMode": "copy",
+      "skillPath": "skills/disciplines/performance-optimization/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
