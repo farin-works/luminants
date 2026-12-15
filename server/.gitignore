@@ -9,6 +9,9 @@ config/
 world/
 world_nether/
 world_the_end/
+/colosseum_*/
+/commands.yml
+/wepif.yml
 plugins/
 logs/
 cache/

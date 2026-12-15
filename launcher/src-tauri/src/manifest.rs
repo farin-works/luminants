@@ -1,8 +1,22 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha512};
 use std::collections::BTreeSet;
 use url::Url;
 
 pub type Res<T> = Result<T, String>;
+pub(crate) const BUNDLED_URL: &str = "bundled:luminants";
+pub(crate) const BUNDLED_PATH: &str = "mods/luminants.jar";
+pub(crate) const BUNDLED_JAR: &[u8] = include_bytes!("../resources/luminants-fabric.jar");
+
+/// Validate the actual compile-time payload, never a local or downloaded JAR.
+pub(crate) fn verify_embedded_pin(hash: &str, size: Option<u64>) -> Res<()> {
+    if size != Some(BUNDLED_JAR.len() as u64)
+        || !hex::encode(Sha512::digest(BUNDLED_JAR)).eq_ignore_ascii_case(hash)
+    {
+        return Err("Embedded Luminants JAR does not match its release pin".into());
+    }
+    Ok(())
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
@@ -129,7 +143,7 @@ impl Manifest {
         {
             return Err("Invalid bundled artifact host list".into());
         }
-        for list in [&self.mods, &self.resource_packs.managed] {
+        for (is_mod, list) in [(true, &self.mods), (false, &self.resource_packs.managed)] {
             let mut seen = BTreeSet::new();
             for m in list {
                 if !safe_id(&m.id)
@@ -140,6 +154,13 @@ impl Manifest {
                     || !hash_ok(&m.sha512, 128)
                 {
                     return Err("Invalid artifact pin".into());
+                }
+                if is_mod && m.id == "luminants" {
+                    if m.url != BUNDLED_URL || self.revision_number < 1000 {
+                        return Err("Invalid Luminants bundled mod source or revision".into());
+                    }
+                    verify_embedded_pin(&m.sha512, Some(m.size))?;
+                    continue;
                 }
                 let url = validate_url(&m.url, false)?;
                 approved_asset_origin(&url, &self.security.asset_hosts)?;
@@ -154,6 +175,13 @@ pub fn bundled_manifest() -> Res<Manifest> {
     let manifest: Manifest = serde_json::from_str(include_str!("../../src/assets/manifest.json"))
         .map_err(|e| format!("Invalid bundled game manifest: {e}"))?;
     manifest.validate()?;
+    if !manifest
+        .mods
+        .iter()
+        .any(|m| m.id == "luminants" && m.url == BUNDLED_URL)
+    {
+        return Err("Missing bundled Luminants mod".into());
+    }
     Ok(manifest)
 }
 
@@ -167,7 +195,7 @@ mod tests {
         assert_eq!(manifest.minecraft.version, "26.2");
         assert_eq!(manifest.minecraft.loader_version, "0.20.1");
         assert_eq!(manifest.minecraft.java_major, 25);
-        assert_eq!(manifest.mods.len(), 7);
+        assert_eq!(manifest.mods.len(), 8);
         assert_eq!(manifest.security.asset_hosts, ["cdn.modrinth.com"]);
     }
 
@@ -203,6 +231,41 @@ mod tests {
         manifest = bundled_manifest().unwrap();
         manifest.mods[0].url = "file:///tmp/untrusted.jar".into();
         assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn embedded_source_is_restricted_and_verified() {
+        let manifest = bundled_manifest().unwrap();
+        let idx = manifest
+            .mods
+            .iter()
+            .position(|m| m.id == "luminants")
+            .unwrap();
+        for (url, id) in [
+            ("bundled:other", "luminants"),
+            ("bundled:luminants", "foreign"),
+            ("https://cdn.modrinth.com/fake.jar", "luminants"),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid.mods[idx].url = url.into();
+            invalid.mods[idx].id = id.into();
+            assert!(invalid.validate().is_err());
+        }
+        let mut invalid = manifest.clone();
+        invalid.mods[idx].sha512 = "0".repeat(128);
+        assert!(invalid.validate().is_err());
+        let mut invalid = manifest.clone();
+        invalid.mods[idx].size += 1;
+        assert!(invalid.validate().is_err());
+        let mut invalid = manifest.clone();
+        invalid.revision_number = 999;
+        assert!(invalid.validate().is_err());
+        let mut invalid = manifest.clone();
+        invalid
+            .resource_packs
+            .managed
+            .push(invalid.mods[idx].clone());
+        assert!(invalid.validate().is_err());
     }
 
     #[test]

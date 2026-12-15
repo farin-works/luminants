@@ -2,7 +2,7 @@
 
 Native launcher for the managed Luminants Minecraft Java PvP client. Built with Tauri 2, Rust, React, TypeScript and Vite for Linux x86_64 and Windows x64.
 
-The current bundled configuration pins **Minecraft Java 26.2, Fabric Loader 0.20.1 and Java 25** with seven approved Fabric mods. The launcher handles installation, hash verification, repair, resumable downloads, game process control, runtime settings and last-session diagnostics. It is independent fan software; Minecraft, Mojang and Microsoft are the property of their respective owners.
+The current bundled configuration pins **Minecraft Java 26.2, Fabric Loader 0.20.1 and Java 25** with seven approved third-party Fabric mods and the embedded Luminants client. The launcher handles installation, hash verification, repair, resumable downloads, game process control, runtime settings and last-session diagnostics. It is independent fan software; Minecraft, Mojang and Microsoft are the property of their respective owners.
 
 Ely.by OAuth 2.0 is the primary login method; the existing native Yggdrasil login remains available as a password/TOTP fallback. OAuth runs directly in Rust using the public desktop client `Luminants` (case-sensitive), Authorization Code + PKCE S256, the system browser, and an ephemeral `http://127.0.0.1:<port>/oauth/callback` listener. No backend broker or client secret is required. It requests `account_info minecraft_server_session offline_access`, resolves the authenticated profile through the Ely.by account API, and checks `join`/`hasJoined` before returning a game session. OAuth and Yggdrasil refresh and logout use their respective provider endpoints. Credentials live in the OS secret store. Onboarding stores non-secret consent and flag preferences keyed by the immutable Ely.by UUID. The **authlib-injector 1.2.8** JAR is downloaded and SHA-256-verified as part of game installation/repair, *before* the game becomes READY and without requiring an Ely.by login. Game launch verifies its local copy again, then uses `-javaagent:...=ely.by` and the validated profile identity; it does not download the agent on Play. The launcher needs no Luminants Backend for authentication or installation. This integration has not yet been validated with a real Ely.by account or a live Minecraft session on both operating systems.
 
@@ -29,7 +29,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 ```
 
-To validate upstream release metadata only (without fetching executable JARs), run `python3 scripts/verify_remote_pins.py`. To manually refresh bundled Modrinth pins, use `python3 scripts/update_manifest_pins.py` and review the diff before releasing. The offline negative fixtures in `mock/fixtures/` can be regenerated with `python3 scripts/generate_fixtures.py`.
+Rebuild the client payload and update its SHA-512, size, and revision with `../fabric_mod/scripts/package_launcher.sh` (verified JDK 25). The resulting `src-tauri/resources/luminants-fabric.jar` is included in source control for clean launcher builds. The launcher installs it via the same verified staging and repair transaction as other artifacts; no manual changes to the managed game are needed.
+
+To validate upstream release metadata and the local embedded JAR (without fetching executable JARs), run `python3 scripts/verify_remote_pins.py`. To manually refresh bundled Modrinth pins, use `python3 scripts/update_manifest_pins.py` and review the diff before releasing. The offline negative fixtures in `mock/fixtures/` can be regenerated with `python3 scripts/generate_fixtures.py`.
 
 A browser-only UI smoke test is available via `node scripts/ui-smoke.mjs` with `pnpm preview` running and Chromium/Chrome installed. It is not a real game installation test.
 

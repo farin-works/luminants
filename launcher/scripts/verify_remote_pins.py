@@ -5,7 +5,9 @@ Reads only Mojang version JSON, Fabric loader profile JSON, and Modrinth API
 JSON. Does not retrieve or install Minecraft, a Java runtime, or mod binaries.
 """
 
+import hashlib
 import json
+import zipfile
 import pathlib
 import sys
 import urllib.request
@@ -29,7 +31,28 @@ def get_json(url: str):
     return json.loads(raw)
 
 
+def verify_bundled(manifest: dict, path: pathlib.Path) -> None:
+    mods = manifest["mods"]
+    matches = [m for m in mods if m["id"] == "luminants"]
+    if len(matches) != 1 or matches[0]["url"] != "bundled:luminants" or manifest["revisionNumber"] < 1000:
+        raise RuntimeError("Missing or invalid Luminants bundle")
+    if any(m["url"].lower().startswith("bundled:") for m in mods if m["id"] != "luminants") or any(
+        m["url"].lower().startswith("bundled:") for m in manifest["resourcePacks"]["managed"]
+    ):
+        raise RuntimeError("Bundled URL used outside Luminants mod")
+    pin = matches[0]
+    data = path.read_bytes()
+    if len(data) != pin["size"] or hashlib.sha512(data).hexdigest() != pin["sha512"]:
+        raise RuntimeError("Embedded Luminants JAR pin mismatch")
+    with zipfile.ZipFile(path) as jar:
+        metadata = json.loads(jar.read("fabric.mod.json"))
+        if jar.testzip() or metadata["id"] != "luminants" or metadata["version"] != pin["version"]:
+            raise RuntimeError("Embedded Luminants JAR metadata mismatch")
+    print(f"Verified embedded Luminants JAR: {pin['size']} bytes")
+
+
 def check():
+    verify_bundled(MANIFEST, ROOT / "src-tauri/resources/luminants-fabric.jar")
     game = MANIFEST["minecraft"]
     release_list = get_json("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
     selected = next((entry for entry in release_list["versions"] if entry["id"] == game["version"]
@@ -47,7 +70,7 @@ def check():
     if profile["inheritsFrom"] != game["version"]:
         raise RuntimeError("Fabric profile inherits the wrong Minecraft version")
 
-    pinned = {record["id"]: record for record in MANIFEST["mods"]}
+    pinned = {record["id"]: record for record in MANIFEST["mods"] if record["id"] != "luminants"}
     ids = {entry["id"]: entry["modrinthVersionId"] for entry in AUDIT}
     by_project = {entry["projectId"]: entry["id"] for entry in AUDIT}
     if set(ids) != set(pinned) or not pinned:

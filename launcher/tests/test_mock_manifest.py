@@ -1,5 +1,6 @@
 """Offline checks for the single bundled configuration and synthetic fixtures."""
 
+import copy
 import json
 import pathlib
 import re
@@ -11,6 +12,7 @@ from urllib.parse import urlparse
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from generate_fixtures import generate
+from verify_remote_pins import verify_bundled
 
 
 class BundledManifestTests(unittest.TestCase):
@@ -21,7 +23,7 @@ class BundledManifestTests(unittest.TestCase):
 
     def test_exact_game_policy(self):
         self.assertEqual(self.manifest["schemaVersion"], 1)
-        self.assertGreater(self.manifest["revisionNumber"], 0)
+        self.assertGreaterEqual(self.manifest["revisionNumber"], 1000)
         self.assertTrue(self.manifest["minecraft"]["version"])
         self.assertEqual(self.manifest["minecraft"]["loader"], "fabric")
         self.assertTrue(self.manifest["minecraft"]["loaderVersion"])
@@ -37,9 +39,31 @@ class BundledManifestTests(unittest.TestCase):
         for mod in mods:
             self.assertGreater(mod["size"], 0)
             self.assertRegex(mod["sha512"], re.compile(r"^[a-f0-9]{128}$"))
+            if mod["id"] == "luminants":
+                self.assertEqual(mod["url"], "bundled:luminants")
+                continue
             address = urlparse(mod["url"])
             self.assertEqual(address.scheme, "https")
             self.assertIn(address.hostname, self.manifest["security"]["assetHosts"])
+
+    def test_embedded_mod_is_real_and_verified(self):
+        jar = ROOT / "src-tauri/resources/luminants-fabric.jar"
+        verify_bundled(self.manifest, jar)
+        with tempfile.TemporaryDirectory() as temp:
+            corrupt = pathlib.Path(temp) / "luminants.jar"
+            corrupt.write_bytes(jar.read_bytes() + b"changed")
+            with self.assertRaises(RuntimeError):
+                verify_bundled(self.manifest, corrupt)
+        for field, value in (("sha512", "0" * 128), ("size", 1), ("url", "bundled:foreign")):
+            changed = copy.deepcopy(self.manifest)
+            next(m for m in changed["mods"] if m["id"] == "luminants")[field] = value
+            with self.assertRaises(RuntimeError):
+                verify_bundled(changed, jar)
+        changed = copy.deepcopy(self.manifest)
+        changed["resourcePacks"]["managed"].append(
+            next(m for m in changed["mods"] if m["id"] == "luminants"))
+        with self.assertRaises(RuntimeError):
+            verify_bundled(changed, jar)
 
     def test_local_art_is_a_real_webp(self):
         content = (ROOT / "src/assets/bg.webp").read_bytes()
@@ -57,6 +81,7 @@ class BundledManifestTests(unittest.TestCase):
             self.assertEqual(update["mods"], self.manifest["mods"])
             self.assertEqual(read("unsupported-java.json")["minecraft"]["javaMajor"], 21)
             self.assertEqual(len(read("reduced-mod-set.json")["mods"]), len(self.manifest["mods"]) - 1)
+            self.assertTrue(any(m["id"] == "luminants" for m in read("reduced-mod-set.json")["mods"]))
             self.assertEqual(read("incompatible-schema.json")["schemaVersion"], 999)
             self.assertEqual(read("unapproved-host.json")["mods"][0]["url"], "https://untrusted.example/malicious.jar")
             self.assertEqual(read("stale-26.1-plan.json")["artifacts"], [])

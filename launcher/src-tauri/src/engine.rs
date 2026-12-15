@@ -1,6 +1,8 @@
 use crate::{
     download::{fetch, get, get_cancellable, safe_join, verified},
-    manifest::{hash_ok, Manifest, Res},
+    manifest::{
+        hash_ok, verify_embedded_pin, Manifest, Res, BUNDLED_JAR, BUNDLED_PATH, BUNDLED_URL,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -287,6 +289,7 @@ fn add_logging(vanilla: &Value, artifacts: &mut Vec<Artifact>, jvm: &mut Vec<Str
     Ok(())
 }
 pub async fn resolve(c: &reqwest::Client, m: &Manifest) -> Res<Plan> {
+    m.validate()?;
     if !cfg!(target_arch = "x86_64") || !(cfg!(target_os = "linux") || cfg!(windows)) {
         return Err("This launcher supports Linux and Windows x86_64".into());
     }
@@ -1245,6 +1248,22 @@ fn promote(
     cleanup_finished(root, &staging);
     Ok(())
 }
+fn validate_embedded_artifact(a: &Artifact) -> Res<()> {
+    if a.url == BUNDLED_URL || a.path.eq_ignore_ascii_case(BUNDLED_PATH) {
+        if a.url != BUNDLED_URL || a.path != BUNDLED_PATH {
+            return Err("Invalid bundled Luminants artifact location".into());
+        }
+        verify_embedded_pin(&a.hash, a.size)?;
+    } else if a
+        .url
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bundled:"))
+    {
+        return Err("Unknown bundled artifact".into());
+    }
+    Ok(())
+}
+
 pub async fn install(
     c: &reqwest::Client,
     root: &Path,
@@ -1260,6 +1279,7 @@ pub async fn install(
     check_pending_commit(root)?;
     let mut paths = std::collections::BTreeSet::new();
     for a in &plan.artifacts {
+        validate_embedded_artifact(a)?;
         if !managed_artifact(&a.path) {
             return Err(format!("Invalid managed artifact path: {}", a.path));
         }
@@ -1336,7 +1356,27 @@ pub async fn install(
             tasks.push(Some(Box::pin(async move {
                 let needs_update =
                     !crate::download::cancellable(cancel, verified(&dest, &a.hash, a.size)).await?;
-                if needs_update {
+                if needs_update && a.url == BUNDLED_URL {
+                    // Stage the compile-time bytes, then run the same file verification
+                    // used for downloaded artifacts before the transactional promotion.
+                    use tokio::io::AsyncWriteExt;
+                    let mut file = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&staged)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    file.write_all(BUNDLED_JAR)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    file.sync_all().await.map_err(|e| e.to_string())?;
+                    drop(file);
+                    if !crate::download::cancellable(cancel, verified(&staged, &a.hash, a.size))
+                        .await?
+                    {
+                        return Err("Staged Luminants JAR failed verification".into());
+                    }
+                } else if needs_update {
                     crate::download::fetch_cached_with_stats(
                         c,
                         &a.url,
@@ -1476,8 +1516,9 @@ pub(crate) fn has_resumable_data_fast(
             return false;
         };
         plausible_regular(&dest, a.size)
-            || plausible_regular(&complete, a.size)
-            || crate::download::resumable_partial(&cache, &a.url, &a.hash, a.size)
+            || (a.url != BUNDLED_URL
+                && (plausible_regular(&complete, a.size)
+                    || crate::download::resumable_partial(&cache, &a.url, &a.hash, a.size)))
     })
 }
 pub(crate) async fn has_resumable_data(
@@ -1496,8 +1537,10 @@ pub(crate) async fn has_resumable_data(
             continue;
         };
         if (plausible_regular(&dest, a.size) && verified(&dest, &a.hash, a.size).await)
-            || (plausible_regular(&complete, a.size) && verified(&complete, &a.hash, a.size).await)
-            || crate::download::resumable_partial(&cache, &a.url, &a.hash, a.size)
+            || (a.url != BUNDLED_URL
+                && ((plausible_regular(&complete, a.size)
+                    && verified(&complete, &a.hash, a.size).await)
+                    || crate::download::resumable_partial(&cache, &a.url, &a.hash, a.size)))
         {
             return true;
         }
@@ -1535,6 +1578,7 @@ pub async fn verify(root: &Path, plan: &Plan) -> Res<()> {
     let _lock = installation_lock(root)?;
     check_pending_commit(root)?;
     for a in &plan.artifacts {
+        validate_embedded_artifact(a)?;
         if !verified(&safe_join(root, &a.path)?, &a.hash, a.size).await {
             return Err(format!("Missing or corrupted file: {}", a.path));
         }
@@ -1720,6 +1764,88 @@ mod tests {
             size: Some(data.len() as u64),
         }
     }
+    #[test]
+    fn embedded_mod_installs_repairs_and_rejects_tampered_pin() {
+        tauri::async_runtime::block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let mod_pin = crate::manifest::bundled_manifest()
+                .unwrap()
+                .mods
+                .into_iter()
+                .find(|m| m.id == "luminants")
+                .unwrap();
+            let artifact = Artifact {
+                path: BUNDLED_PATH.into(),
+                url: BUNDLED_URL.into(),
+                hash: mod_pin.sha512,
+                size: Some(mod_pin.size),
+            };
+            let plan = fixture_plan(vec![artifact.clone()]);
+            let client = crate::download::client().unwrap();
+            let cancel = AtomicBool::new(false);
+            let dest = root.path().join(BUNDLED_PATH);
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::write(root.path().join("mods/foreign.jar"), b"foreign").unwrap();
+            install(
+                &client,
+                root.path(),
+                &plan,
+                false,
+                &cancel,
+                |_, _, _, network| {
+                    assert_eq!(network, 0);
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), BUNDLED_JAR);
+            assert!(!root.path().join("mods/foreign.jar").exists());
+            std::fs::write(&dest, b"corrupt").unwrap();
+            assert!(verify(root.path(), &plan).await.is_err());
+            install(&client, root.path(), &plan, false, &cancel, |_, _, _, _| {})
+                .await
+                .unwrap();
+            verify(root.path(), &plan).await.unwrap();
+            let mut invalid = artifact.clone();
+            invalid.hash = "0".repeat(128);
+            assert!(install(
+                &client,
+                root.path(),
+                &fixture_plan(vec![invalid]),
+                false,
+                &cancel,
+                |_, _, _, _| {}
+            )
+            .await
+            .is_err());
+            assert_eq!(std::fs::read(&dest).unwrap(), BUNDLED_JAR);
+            let mut invalid = artifact.clone();
+            invalid.path = "resourcepacks/luminants.zip".into();
+            assert!(install(
+                &client,
+                root.path(),
+                &fixture_plan(vec![invalid]),
+                false,
+                &cancel,
+                |_, _, _, _| {}
+            )
+            .await
+            .is_err());
+            let mut invalid = artifact;
+            invalid.path = "mods/foreign.jar".into();
+            assert!(install(
+                &client,
+                root.path(),
+                &fixture_plan(vec![invalid]),
+                false,
+                &cancel,
+                |_, _, _, _| {}
+            )
+            .await
+            .is_err());
+        });
+    }
+
     #[test]
     fn paused_data_requires_pinned_contents_or_valid_partial_metadata() {
         use sha2::Sha256;

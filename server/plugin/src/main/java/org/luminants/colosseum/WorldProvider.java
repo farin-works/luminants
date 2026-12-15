@@ -20,12 +20,27 @@ final class WorldProvider {
     Plan plan(Colosseum.Slot slot)throws Exception{
         String name="colosseum_"+slot.name();
         if(!name.matches("colosseum_[a-z0-9_-]+"))throw new IOException("unsafe world name");
-        Path dir=Bukkit.getWorldContainer().toPath().toRealPath().resolve(name);
+        Path dir=dimensionDirectory(Bukkit.getServer().getLevelDirectory(),name);
         Kind kind=kind(slot.mode());
         Path src=kind==Kind.SUPERFLAT?null:source(slot.mode(),kind==Kind.SCHEMATIC?"sumo.schem":"templates/"+slot.mode());
         var section=plugin.getConfig().getConfigurationSection("maps."+slot.mode());
-        String config="template-format-v2-worldedit-7.4.5|"+Bukkit.getMinecraftVersion()+"|"+(section==null?"":new TreeMap<>(section.getValues(true)));
+        String config="template-format-v3-worldedit-7.4.5-dimension|"+Bukkit.getMinecraftVersion()+"|"+(section==null?"":new TreeMap<>(section.getValues(true)));
         return new Plan(slot,kind,dir,src,config);
+    }
+    static Path dimensionDirectory(Path level,String name)throws IOException{
+        if(!name.matches("colosseum_[a-z0-9_-]+"))throw new IOException("unsafe dimension name");
+        Path root=level.toRealPath();
+        // A newly provisioned server has no custom dimensions yet. Prepare only
+        // these two known parents, refusing symlinks at either step so the arena
+        // filesystem lane can never escape the server's verified level root.
+        Path dimensions=root.resolve("dimensions");
+        Path parent=dimensions.resolve("minecraft");
+        for(Path directory:List.of(dimensions,parent)){
+            if(!Files.exists(directory,LinkOption.NOFOLLOW_LINKS))Files.createDirectory(directory);
+            if(Files.isSymbolicLink(directory)||!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS)
+                ||!directory.toRealPath().equals(directory))throw new IOException("unsafe dimension root");
+        }
+        return parent.resolve(name);
     }
     static String key(Plan plan)throws Exception{
         var digest=java.security.MessageDigest.getInstance("SHA-256");
@@ -54,6 +69,7 @@ final class WorldProvider {
         World world=creator.createWorld();
         if(world==null)throw new IOException("world creation failed");
         try{
+            if(!world.getWorldPath().toRealPath().equals(plan.directory().toRealPath()))throw new IOException("unexpected dimension storage path");
             world.setAutoSave(false);world.setDifficulty(Difficulty.NORMAL);
             world.getWorldBorder().setCenter(0,0);
             world.getWorldBorder().setSize(plugin.getConfig().getDouble("maps."+slot.mode()+".border",slot.mode().equals("sumo")?140:64));
@@ -76,26 +92,31 @@ final class WorldProvider {
         return new Location(world,x,y,z,(float)plugin.getConfig().getDouble(key+"yaw",side==0?-90:90),0);
     }
     static void copyTemplate(Path source,Path target)throws IOException{
-        if(!Files.isDirectory(source)||!Files.isRegularFile(source.resolve("level.dat")))throw new IOException("template missing level.dat");
+        if(Files.isSymbolicLink(source)||!Files.isDirectory(source)||!Files.isDirectory(source.resolve("region")))throw new IOException("template missing dimension region");
+        requireOwned(target);
         try(var files=Files.walk(source)){
             for(Path path:files.toList()){
                 if(Files.isSymbolicLink(path))throw new IOException("template symlink");
                 Path relative=source.relativize(path);
                 if(relative.getNameCount()==0||relative.toString().isEmpty())continue;
                 String first=relative.getName(0).toString();
-                if(Set.of("uid.dat","session.lock","playerdata","stats","advancements",".colosseum-owned",".colosseum-complete").contains(first))continue;
+                if(!Set.of("region","entities","poi").contains(first))continue;
                 Path dest=target.resolve(relative);
                 if(Files.isDirectory(path))Files.createDirectories(dest);else Files.copy(path,dest);
             }
         }
     }
-    static void removeOwned(Path dir)throws IOException{
+    static void requireOwned(Path dir)throws IOException{
         if(Files.isSymbolicLink(dir)||!Files.isRegularFile(dir.resolve(".colosseum-owned"),LinkOption.NOFOLLOW_LINKS)||!Files.readString(dir.resolve(".colosseum-owned")).equals(dir.getFileName().toString()))throw new IOException("unowned world directory");
+    }
+    static void removeOwned(Path dir)throws IOException{
+        requireOwned(dir);
         try(var files=Files.walk(dir)){for(Path f:files.sorted(Comparator.reverseOrder()).toList())Files.delete(f);}
     }
     Path unload(Colosseum.Slot slot)throws Exception{
-        Path root=Bukkit.getWorldContainer().toPath().toRealPath(), dir=slot.world().getWorldFolder().toPath().toAbsolutePath().normalize();
-        if(!dir.getParent().toRealPath().equals(root)||!dir.getFileName().toString().equals("colosseum_"+slot.name()))throw new IOException("unsafe world path");
+        Path dir=slot.world().getWorldPath().toRealPath();
+        if(!dir.equals(dimensionDirectory(Bukkit.getServer().getLevelDirectory(),"colosseum_"+slot.name())))throw new IOException("unsafe world path");
+        requireOwned(dir);
         if(!Bukkit.unloadWorld(slot.world(),false))throw new IOException("world in use");
         return dir;
     }

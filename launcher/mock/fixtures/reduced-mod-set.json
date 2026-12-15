@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "revision": "fixture-reduced-mod-set",
-  "revisionNumber": 3,
+  "revisionNumber": 1007,
   "channel": "stable",
   "minLauncherVersion": "0.1.0",
   "minecraft": {
@@ -52,6 +52,13 @@
       "url": "https://cdn.modrinth.com/data/gvQqBUqZ/versions/f7vZ0VWU/lithium-fabric-0.25.3%2Bmc26.2.jar",
       "sha512": "148b638f3c6229fbaf487120a2344a0af5e411a5aa6533d5db9d75da0a8c0d8304f63eb4cca13f4d03b2c9b4c23d559dd74c1d832422ef8a3087bd005e62a8bd",
       "size": 912850
+    },
+    {
+      "id": "luminants",
+      "version": "1.0.0",
+      "url": "bundled:luminants",
+      "sha512": "305773dfbcc8bbd9670638cd354bf1cf6877880d344d769815ec727d7db8a63db1d43f08ea0d4b886304d48d511563fb380af141c795106c62bdf16320475ada",
+      "size": 554188
     }
   ],
   "resourcePacks": {

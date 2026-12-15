@@ -31,7 +31,10 @@ def generate(source_path: Path, directory: Path) -> None:
     reduced = copy.deepcopy(source)
     reduced["revision"] = "fixture-reduced-mod-set"
     reduced["revisionNumber"] = source["revisionNumber"] + 2
-    reduced["mods"] = reduced["mods"][:-1]
+    # Remove the last remote mod, not the required embedded client.
+    remote_index = next(i for i in reversed(range(len(reduced["mods"])))
+                        if reduced["mods"][i]["id"] != "luminants")
+    reduced["mods"].pop(remote_index)
     save(directory, "reduced-mod-set.json", reduced)
 
     modified = copy.deepcopy(source)

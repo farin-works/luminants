@@ -6,7 +6,6 @@ import org.bukkit.event.*;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.player.*;
 import org.bukkit.event.block.*;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class MatchEngine implements Listener {
@@ -44,15 +43,14 @@ final class MatchEngine implements Listener {
     }
     static UUID uuid(JsonObject j,String key){return UUID.fromString(j.get(key).getAsString());}
     void message(String channel,Player p,byte[] bytes){
-        if(!Colosseum.CHANNEL.equals(channel)||p.getWorld()!=plugin.quarantine.getWorld()||bytes.length>8192||bytes.length==0||!plugin.initialized||plugin.persistenceFailed||!ConnectionSecurity.verified(p))return;
+        if(!Colosseum.CHANNEL.equals(channel)||p.getWorld()!=plugin.quarantine.getWorld()||bytes.length>MatchWire.MAX_BYTES||bytes.length==0||!plugin.initialized||plugin.persistenceFailed||!ConnectionSecurity.verified(p))return;
         try{
-            var j=JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();
-            if(j.get("v").getAsInt()!=1||!j.get("type").getAsString().equals("permit"))return;
-            Match m=matches.get(uuid(j,"matchId"));if(m==null||m.terminal||!m.status.equals("WAITING_FOR_PLAYERS"))return;
-            UUID id=uuid(j,"playerId");int index=-1;
+            var permit=MatchWire.decodePermit(bytes);if(permit==null)return;
+            Match m=matches.get(permit.matchId());if(m==null||m.terminal||!m.status.equals("WAITING_FOR_PLAYERS"))return;
+            UUID id=permit.playerId();int index=-1;
             for(int i=0;i<2;i++)if(!m.participants[i].synthetic&&m.participants[i].id.equals(id)&&p.getUniqueId().equals(m.participants[i].ely))index=i;
             if(index<0||m.players[index]!=null||match(p)!=null||!plugin.getServer().getOnlineMode())return;
-            final int side=index;String token=j.get("token").getAsString();if(token.length()>256)return;
+            final int side=index;String token=permit.token();
             m.players[side]=p;UUID peer=p.getUniqueId();
             plugin.submit(()->{
                 var result=plugin.api.post(m.path("verify-permit"),Map.of("playerId",id,"token",token));
@@ -87,10 +85,13 @@ final class MatchEngine implements Listener {
         rules(m).equip(p,plugin.getConfig());
     }
     void broadcast(Match m,String type,Map<String,?> data){
-        var j=new JsonObject();j.addProperty("v",1);j.addProperty("type",type);j.addProperty("matchId",m.id.toString());j.addProperty("seq",++m.seq);j.addProperty("playerAId",m.participants[0].id.toString());j.addProperty("playerBId",m.participants[1].id.toString());
-        data.forEach((k,v)->j.add(k,new Gson().toJsonTree(v)));
-        byte[] bytes=j.toString().getBytes(StandardCharsets.UTF_8);
-        for(Player p:m.players)if(p!=null&&p.isOnline())p.sendPluginMessage(plugin,Colosseum.CHANNEL,bytes);
+        byte[] bytes=MatchWire.event(m.id,++m.seq,m.participants[0].id,m.participants[1].id,type,data);
+        for(int i=0;i<2;i++){
+            Player p=m.players[i];
+            if(p==null||!m.admitted[i]||!p.isOnline())continue;
+            try{p.sendPluginMessage(plugin,Colosseum.CHANNEL,bytes);}
+            catch(RuntimeException e){plugin.getLogger().warning("Match HUD delivery failed: "+e.getClass().getSimpleName());}
+        }
     }
     void round(Match m,int winner){
         if(!m.active||m.pending||m.terminal)return;m.active=false;m.pending=true;

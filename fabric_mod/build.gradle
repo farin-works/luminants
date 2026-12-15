@@ -1,0 +1,52 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.17'
+}
+group = 'org.luminants'
+version = '1.0.0'
+base { archivesName = 'luminants-fabric' }
+repositories { mavenCentral(); maven { url = 'https://maven.fabricmc.net/' } }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.2'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.161.0+26.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+}
+test { useJUnitPlatform() }
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand(version: project.version) }
+    from('../luminants-design-kit/src/fonts') {
+        include '*.ttf', 'OFL.txt'
+        rename { it.toLowerCase(Locale.ROOT) }
+        into 'assets/luminants/font'
+    }
+}
+
+def canonical = file('../luminants-design-kit/src/styles/luminants.tokens.css')
+def generated = layout.buildDirectory.dir('generated/sources/tokens')
+tasks.register('generateTokens') {
+    inputs.file canonical
+    outputs.dir generated
+    doLast {
+        def css = canonical.text
+        def keys = ['bg','fg','accent','muted','surface-solid','danger','success','game-arena-near','game-arena-far','game-arena-rim','cta-bg','cta-fg']
+        def out = generated.get().file('org/luminants/client/ui/Tokens.java').asFile
+        out.parentFile.mkdirs()
+        def lines = keys.collect { key ->
+            def m = css =~ /--lm-${key}:\s*#([a-fA-F0-9]{6});/
+            if (!m.find()) throw new GradleException("Missing color token: " + key)
+            "    public static final int " + key.replace('-','_').toUpperCase(Locale.ROOT) + " = 0xff" + m.group(1) + ";"
+        }
+        out.text = "package org.luminants.client.ui;\npublic final class Tokens {\n    private Tokens() {}\n" + lines.join('\n') + "\n}\n"
+    }
+}
+sourceSets.main.java.srcDir(generated)
+compileJava.dependsOn(generateTokens)

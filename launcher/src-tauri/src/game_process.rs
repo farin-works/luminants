@@ -30,7 +30,7 @@ impl GameProcessGuard {
             // even if this launcher is SIGKILLed or crashes without cleanup.
             let result = (|| {
                 let (reader, watcher) = UnixStream::pair()?;
-                let mut command = std::process::Command::new(std::env::current_exe()?);
+                let mut command = std::process::Command::new(watchdog_executable()?);
                 command
                     .arg("--luminants-internal-game-watchdog")
                     .arg(group.to_string())
@@ -108,6 +108,62 @@ impl GameProcessGuard {
                 TerminateJobObject(self.job.as_raw_handle(), 1);
             }
         }
+    }
+}
+
+/// The watchdog must run the same executable image as its parent. On Linux a
+/// build/update can replace the path of the running launcher, making
+/// current_exe() end in " (deleted)" or point to a different binary. procfs
+/// follows the still-open executable inode, without weakening supervision.
+#[cfg(unix)]
+fn watchdog_executable() -> io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(std::path::PathBuf::from(format!(
+            "/proc/{}/exe",
+            std::process::id()
+        )))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::current_exe()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_can_execute_after_launcher_path_is_unlinked() {
+        const CHILD: &str = "LUMINANTS_TEST_UNLINKED_WATCHDOG";
+        if let Some(path) = std::env::var_os(CHILD) {
+            std::fs::remove_file(path).unwrap();
+            let status = std::process::Command::new(watchdog_executable().unwrap())
+                .arg("--list")
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let copy = directory.path().join("launcher-test");
+        std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        let output = std::process::Command::new(&copy)
+            .args([
+                "--exact",
+                "game_process::tests::watchdog_can_execute_after_launcher_path_is_unlinked",
+            ])
+            .env(CHILD, &copy)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(!copy.exists(), "child did not run the regression test");
     }
 }
 

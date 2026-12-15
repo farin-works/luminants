@@ -2,25 +2,26 @@
 
 **Luminants** — разрабатываемая фанатская соревновательная PvP-платформа для **Minecraft Java Edition** по принципу FACEIT: собственный лаунчер, аккаунт, виртуальное лобби, матчмейкинг, независимые рейтинги и матчевые серверы. Текущая целевая сборка лаунчера — **Minecraft Java Edition 26.2 / Fabric Loader 0.20.1 / Java 25**.
 
-Экосистема использует **один визуальный язык**. Общая спецификация — [`luminants-design-kit/DESIGN.md`](luminants-design-kit/DESIGN.md), а детальные требования только к лаунчеру — [`LAUNCHER.md`](luminants-design-kit/LAUNCHER.md).
+Экосистема использует **один визуальный язык**. Общая спецификация — [`luminants-design-kit/DESIGN.md`](luminants-design-kit/DESIGN.md), правила лаунчера — [`LAUNCHER.md`](luminants-design-kit/LAUNCHER.md), нативного клиента — [`INGAME.md`](luminants-design-kit/INGAME.md).
 
 ## Структура репозитория
 
 | Каталог | Назначение |
 | --- | --- |
 | [`launcher/`](launcher/) | Десктопный лаунчер (Tauri 2, Rust, React, TypeScript) для Windows и Linux; установка Minecraft, проверка файлов, вход через Ely.by, запуск игры. |
-| `fabric_mod/` (планируется) | Клиент Minecraft/Fabric будет разработан заново на основе сохранённых контрактов API. |
+| [`fabric_mod/`](fabric_mod/) | Нативный клиент Minecraft 26.2 / Fabric: лобби, модель игрока, связь с backend и матчевый HUD. |
 | [`backend/`](backend/) | Go MVP: HTTP API, Ely.by-проверка сессии, PostgreSQL, Redis, WebSocket, матчмейкинг, рейтинги, история, контракты игровых серверов. |
+| [`server/`](server/) | Purpur-плагин Colosseum: приём разрешений, арены, судейство матчей и события счёта. |
 | [`luminants-design-kit/`](luminants-design-kit/) | Общие брендовые правила, цветовые и motion-токены для **всех** интерфейсов проекта; отдельная спецификация лаунчера. |
 | [`temps/`](temps/) | Исходные React/SVG-анимации `LuminantsLoader`, `LoadingOverlay`, `LuminantsEndScreen`, тесты и референсы. |
 | [`assets/`](assets/) | Логотип, арт, проектные документы и [рейтинговая система](assets/Luminants_Rating_System.md). |
 
-**Пока отсутствуют:** новый проверенный Fabric-клиент, подтверждённая интеграция с Purpur и сквозной реальный PvP-матч. Контракты backend сохранены.
+**Состояние проверки:** нативный Fabric-клиент, Purpur-плагин и интеграция с лаунчером находятся в разработке. Для подтверждения готовности потребуются сборка всех компонентов, автоматические проверки, реальный сквозной матч с Ely.by и Purpur, просмотр состояний в игре и измерения производительности. Наличие исходников и макетов само по себе не подтверждает эти сценарии.
 
 ## Архитектура
 
 ```text
-Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + будущий Fabric Mod
+Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + Fabric Mod
                                       │
                                 HTTPS / WebSocket
                                       │
@@ -30,10 +31,10 @@ Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + будущий Fabric Mod
                                 │
                        Internal Game API
                                 │
-                       Будущий Purpur Plugin
+                         Purpur Colosseum
 ```
 
-Лобби **не требует AFK Minecraft-сервера**: будущий Fabric-клиент сможет поддерживать WebSocket-сессию из главного меню. Игровые серверы нужны для матчей. Backend рассчитывает Elo и сохраняет результаты; клиент не является источником окончательных исходов.
+Лобби **не требует AFK Minecraft-сервера**: Fabric-клиент поддерживает WebSocket-сессию из главного меню. Игровые серверы нужны для матчей. Backend рассчитывает Elo и сохраняет результаты; клиент не является источником окончательных исходов. Команды сборки и схема поставки клиента описаны в [`fabric_mod/README.md`](fabric_mod/README.md).
 
 ### Лаунчер
 
@@ -64,6 +65,12 @@ pnpm install --frozen-lockfile
 pnpm test
 pnpm build
 
+# Fabric, с локальным JDK 25 для компиляции
+cd ../fabric_mod
+./gradlew clean test build
+# Проверенная упаковка клиента в launcher и пересчёт SHA-512/размера/ревизии
+./scripts/package_launcher.sh
+
 # Backend (из корня репозитория)
 cd backend
 cp .env.example .env
@@ -78,10 +85,11 @@ go test ./...
 
 - [`luminants-design-kit/DESIGN.md`](luminants-design-kit/DESIGN.md) — общий дизайн-контракт для лаунчера, внутриигрового интерфейса, сайта и админки.
 - [`luminants-design-kit/LAUNCHER.md`](luminants-design-kit/LAUNCHER.md) — детали композиции и состояний лаунчера.
+- [`luminants-design-kit/INGAME.md`](luminants-design-kit/INGAME.md) — сетка, 3D-сцена, управление и HUD нативного клиента.
 - [`luminants-design-kit/src/styles/luminants.tokens.css`](luminants-design-kit/src/styles/luminants.tokens.css) — канонические токены. Копия в `launcher/src/styles/` поддерживается синхронно.
 - [`AGENTS.md`](AGENTS.md) — правила для кодовых агентов: выбор Skills **по каталогу и задаче**, границы изменений и проверки.
 
-Локальные Agent Skills уже находятся в `launcher/.agents/skills/` и `backend/.agents/skills/`; они не являются отдельными runtime-зависимостями приложения.
+Локальные Agent Skills находятся в `launcher/.agents/skills/`, `backend/.agents/skills/` и `fabric_mod/.agents/skills/`; шесть навыков клиента закреплены в `fabric_mod/skills-lock.json`. Они не являются runtime-зависимостями приложения.
 
 ---
 

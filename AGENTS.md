@@ -37,7 +37,7 @@ Skills are instructions, **not an automatic plugin runtime**. Before implementin
 - Rating rules: `assets/Luminants_Rating_System.md`; change code and docs together if rules are intentionally revised.
 - Ely.by launcher authentication: `launcher/src-tauri/src/auth.rs`, `launcher/README.md`; platform/game API contracts: `backend/api/openapi.yaml` and `backend/docs/`.
 - `launcher/` is Tauri/Rust/React. `backend/` is Go/PostgreSQL/Redis. Do not mix their runtimes or turn a design prototype into an authoritative service.
-- A new Fabric client is planned under `fabric_mod/`. Its implementation and packaging must be documented and validated once created. Do not claim live Ely.by, launcher-to-game or Purpur compatibility without testing; inspect `server/` before describing the game-server integration.
+- The native Fabric client lives under `fabric_mod/`; read `fabric_mod/README.md` and scoped `AGENTS.md` before modifying it. Its entrypoint, networking, scene, HUD, and launcher packaging have separate source tests. Do not claim live Ely.by, launcher-to-game or Purpur compatibility without testing; inspect `server/` before describing the game-server integration.
 - Ely.by identity is **not** Minecraft license verification. Never describe WebSocket or a client mod list as proof of a trustworthy, unmodified game client.
 - Never commit access tokens, passwords, `.env` files, account data, or private keys. Do not loosen existing auth/integrity rules as a shortcut to passing tests.
 

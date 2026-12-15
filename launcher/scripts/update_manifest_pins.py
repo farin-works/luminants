@@ -12,6 +12,8 @@ import pathlib
 import urllib.parse
 import urllib.request
 
+from verify_remote_pins import verify_bundled
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "src/assets/manifest.json"
 AUDIT = ROOT / "mock/pins-audit.json"
@@ -25,9 +27,10 @@ def fetch(url: str):
 
 def main() -> None:
     manifest = json.loads(SOURCE.read_text(encoding="utf-8"))
+    verify_bundled(manifest, ROOT / "src-tauri/resources/luminants-fabric.jar")
     previous = json.loads(AUDIT.read_text(encoding="utf-8"))
     projects = {item["id"]: item["projectId"] for item in previous}
-    if set(projects) != {item["id"] for item in manifest["mods"]}:
+    if set(projects) != {item["id"] for item in manifest["mods"] if item["id"] != "luminants"}:
         raise RuntimeError("Update mock/pins-audit.json project IDs to match bundled mods first")
     game = manifest["minecraft"]["version"]
     loader = manifest["minecraft"]["loader"]
@@ -69,6 +72,9 @@ def main() -> None:
             "dependencies": release.get("dependencies", []),
         })
 
+    # Keep the local artifact unchanged and preserve the original manifest order.
+    updated = {mod["id"]: mod for mod in manifest_mods}
+    manifest_mods = [updated.get(mod["id"], mod) for mod in manifest["mods"]]
     if manifest["mods"] != manifest_mods:
         manifest["mods"] = manifest_mods
         manifest["revisionNumber"] += 1

@@ -2,6 +2,7 @@ package org.luminants.colosseum;
 import java.nio.file.*;
 public class PolicyTest {
     public static void main(String[] args)throws Exception {
+        matchWire();
         check(Series.fallWinner(1)==1&&Series.fallWinner(2)==0&&Series.fallWinner(3)==-1);
         Series s = new Series(5);
         check(!s.round(0)); check(!s.round(1)); check(!s.round(0)); check(s.round(0)); check(s.score(0)==3);
@@ -10,15 +11,52 @@ public class PolicyTest {
         Path root=Files.createTempDirectory("colosseum-policy");
         try{
             Path src=root.resolve("source"),dest=root.resolve("arena");
-            Files.createDirectory(src);Files.writeString(src.resolve("level.dat"),"map");Files.writeString(src.resolve("uid.dat"),"identity");
+            Files.createDirectory(src);Files.createDirectory(src.resolve("region"));Files.writeString(src.resolve("region/r.0.0.mca"),"map");Files.writeString(src.resolve("uid.dat"),"identity");
             WorldProvider.initializeDirectory(dest);
             WorldProvider.copyTemplate(src,dest);
-            check(Files.readString(dest.resolve("level.dat")).equals("map"));check(!Files.exists(dest.resolve("uid.dat")));
+            check(Files.readString(dest.resolve("region/r.0.0.mca")).equals("map"));check(!Files.exists(dest.resolve("uid.dat")));
             try{WorldProvider.removeOwned(src);throw new AssertionError();}catch(java.io.IOException expected){}
-            check(Files.exists(src.resolve("level.dat")));
+            check(Files.exists(src.resolve("region/r.0.0.mca")));
             WorldProvider.removeOwned(dest);check(!Files.exists(dest));
+            Path level=root.resolve("level"),dimensions=level.resolve("dimensions/minecraft");
+            Files.createDirectories(dimensions);
+            Files.writeString(level.resolve("level.dat"),"shared metadata");
+            Path overworld=dimensions.resolve("overworld");
+            Files.createDirectory(overworld);Files.writeString(overworld.resolve("keep"),"user data");
+            Path arena=WorldProvider.dimensionDirectory(level,"colosseum_test");
+            WorldProvider.initializeDirectory(arena);
+            WorldProvider.copyTemplate(src,arena);
+            WorldProvider.initializeDirectory(arena);
+            check(!Files.exists(arena.resolve("region")));
+            check(Files.readString(level.resolve("level.dat")).equals("shared metadata"));
+            check(Files.readString(overworld.resolve("keep")).equals("user data"));
+            try{WorldProvider.dimensionDirectory(level,"../overworld");throw new AssertionError();}catch(java.io.IOException expected){}
+            try{WorldProvider.removeOwned(overworld);throw new AssertionError();}catch(java.io.IOException expected){}
+            WorldProvider.removeOwned(arena);
             callbackReplay(root);
         }finally{try(var paths=Files.walk(root)){for(var path:paths.sorted(java.util.Comparator.reverseOrder()).toList())Files.delete(path);}}
+    }
+    static void matchWire(){
+        var match=java.util.UUID.randomUUID();var a=java.util.UUID.randomUUID();var b=java.util.UUID.randomUUID();
+        var token="x".repeat(43);
+        var raw=new com.google.gson.JsonObject();raw.addProperty("v",1);raw.addProperty("type","permit");raw.addProperty("matchId",match.toString());raw.addProperty("playerId",a.toString());raw.addProperty("token",token);
+        var utf8=java.nio.charset.StandardCharsets.UTF_8;
+        var permit=MatchWire.decodePermit(raw.toString().getBytes(utf8));
+        check(permit!=null&&permit.matchId().equals(match)&&permit.playerId().equals(a)&&permit.token().equals(token));
+        check(!permit.toString().contains(token));
+        raw.addProperty("v","1");check(MatchWire.decodePermit(raw.toString().getBytes(utf8))==null);
+        raw.addProperty("v",1.5);check(MatchWire.decodePermit(raw.toString().getBytes(utf8))==null);
+        raw.addProperty("v",1);raw.addProperty("token","bad");check(MatchWire.decodePermit(raw.toString().getBytes(utf8))==null);
+        raw.addProperty("token",token);raw.addProperty("playerId","1-1-1-1-1");check(MatchWire.decodePermit(raw.toString().getBytes(utf8))==null);
+        check(MatchWire.decodePermit(new byte[8193])==null);
+        check(MatchWire.decodePermit(new byte[]{(byte)0xc3,0x28})==null);
+        byte[] bytes=MatchWire.event(match,2,a,b,"round_finished",java.util.Map.of("winnerId",a,"scoreA",100,"scoreB",61));
+        check(bytes[0]=='{'); // No UTF or VarInt framing.
+        var event=com.google.gson.JsonParser.parseString(new String(bytes,utf8)).getAsJsonObject();
+        check(event.get("v").getAsInt()==1&&event.get("seq").getAsLong()==2&&event.get("matchId").getAsString().equals(match.toString()));
+        check(event.get("playerAId").getAsString().equals(a.toString())&&event.get("playerBId").getAsString().equals(b.toString()));
+        check(event.get("winnerId").getAsString().equals(a.toString())&&event.get("scoreA").getAsInt()==100&&event.get("scoreB").getAsInt()==61);
+        try{MatchWire.event(match,3,a,b,"state",java.util.Map.of("seq",0));throw new AssertionError();}catch(IllegalArgumentException expected){}
     }
     static void callbackReplay(Path root)throws Exception{
         var match=java.util.UUID.randomUUID();

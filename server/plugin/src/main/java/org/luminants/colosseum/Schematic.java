@@ -22,6 +22,8 @@ final class Schematic {
             // Normalise origin to min corner so offsets cannot shift validated spawns.
             clipboard.setOrigin(clipboard.getMinimumPoint());
             try(var edit=WorldEdit.getInstance().newEditSessionBuilder().world(BukkitAdapter.adapt(world)).maxBlocks(3_000_000).build()){
+                edit.setFastMode(true);
+                edit.setSideEffectApplier(com.sk89q.worldedit.util.SideEffectSet.none().with(com.sk89q.worldedit.util.SideEffect.LIGHTING,com.sk89q.worldedit.util.SideEffect.State.ON));
                 Operations.complete(new ClipboardHolder(clipboard).createPaste(edit)
                     .to(BlockVector3.at(-size.x()/2,58,-size.z()/2))
                     .ignoreAirBlocks(true).copyEntities(false).copyBiomes(false).build());

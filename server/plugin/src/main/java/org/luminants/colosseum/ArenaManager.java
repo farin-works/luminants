@@ -14,7 +14,7 @@ final class ArenaManager {
     private final Map<String,Path> cache=new HashMap<>();
     ArenaManager(Colosseum plugin){this.plugin=plugin;worlds=new WorldProvider(plugin);}
     void disk(Colosseum.Call action,Runnable failure){
-        try{disk.execute(()->{try{action.run();}catch(Exception e){plugin.getLogger().warning("Arena filesystem operation failed: "+e.getClass().getSimpleName());plugin.main(failure);}});}
+        try{disk.execute(()->{try{action.run();}catch(Exception e){plugin.getLogger().warning("Arena filesystem operation failed: "+e.getClass().getSimpleName()+": "+e.getMessage());plugin.main(failure);}});}
         catch(RejectedExecutionException e){failure.run();}
     }
     void prepareAll(List<Colosseum.Slot> records,Runnable done){
@@ -37,10 +37,21 @@ final class ArenaManager {
             disk(()->{
                 String hash=WorldProvider.key(plan);
                 Path template=plan.directory().getParent().resolve("colosseum_cache_"+hash);
+                // A failed warmup can leave a loaded world. Never remove its files.
+                plugin.main(()->{
+                    if(Bukkit.getWorld(template.getFileName().toString())!=null){failure.run();return;}
+                    prepareTemplate(plan,template,hash,success,failure);
+                });
+            },failure);
+        }catch(Exception e){plugin.getLogger().warning("Arena preparation failed: "+slot.name());failure.run();}
+    }
+    private void prepareTemplate(WorldProvider.Plan plan,Path template,String hash,Consumer<World> success,Runnable failure){
+        disk(()->{
+                var slot=plan.slot();
                 boolean complete=Files.isRegularFile(template.resolve(".colosseum-complete"),LinkOption.NOFOLLOW_LINKS)
                     && Files.readString(template.resolve(".colosseum-complete")).equals(hash)
-                    && Files.isRegularFile(template.resolve("level.dat"));
-                if(complete){plugin.main(()->{cache.put(slot.mode(),template);copyAndLoad(plan,template,success,failure);});return;}
+                    && Files.isDirectory(template.resolve("region"));
+                if(complete){WorldProvider.requireOwned(template);plugin.main(()->{cache.put(slot.mode(),template);copyAndLoad(plan,template,success,failure);});return;}
                 WorldProvider.initializeDirectory(template);
                 plugin.main(()->{
                     try{
@@ -54,8 +65,7 @@ final class ArenaManager {
                         },failure);
                     }catch(Exception e){plugin.getLogger().warning("Schematic warmup failed: "+slot.name());failure.run();}
                 });
-            },failure);
-        }catch(Exception e){plugin.getLogger().warning("Arena preparation failed: "+slot.name());failure.run();}
+        },failure);
     }
     private void copyAndLoad(WorldProvider.Plan plan,Path source,Consumer<World> success,Runnable failure){
         disk(()->{

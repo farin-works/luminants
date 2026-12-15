@@ -21,7 +21,7 @@ maps:
   vanilla_end_game: {type: SUPERFLAT, border: 64}
   uhc: {type: SUPERFLAT, border: 64}
   pot_nodebuff: {type: SUPERFLAT, border: 64}
-# WORLD_TEMPLATE: set type and source (relative directory containing level.dat).
+# WORLD_TEMPLATE: set type and source (a plugin-local dimension template containing region/).
 kits:
   vanilla_end_game:
     weapon: NETHERITE_SWORD
