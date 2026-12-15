@@ -1,0 +1,104 @@
+# Local Docker stack for the Luminants development host.
+# Separate from backend/deployments/compose.yaml and its pre-existing PG17 volume.
+name: luminants-local
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: luminants
+      POSTGRES_DB: luminants
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}
+    volumes:
+      # PostgreSQL 18 images expect a versioned cluster under /var/lib/postgresql.
+      - postgres18-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U luminants -d luminants']
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+
+  redis:
+    image: redis:8.12.0-alpine
+    command: [redis-server, --save, '', --appendonly, 'no', --maxmemory, 256mb, --maxmemory-policy, noeviction]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: deployments/Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      HTTP_ADDR: ':8080'
+      DATABASE_URL: postgres://luminants:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@postgres:5432/luminants?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      ELYBY_SESSION_URL: ${ELYBY_SESSION_URL:-https://authserver.ely.by}
+      SERVER_API_KEY: ${SERVER_API_KEY:?Set SERVER_API_KEY in the root .env file}
+      AUTH_CHALLENGE_TTL: ${AUTH_CHALLENGE_TTL:-30s}
+      SESSION_TTL: ${SESSION_TTL:-15m}
+      SESSION_PROOF_TTL: ${SESSION_PROOF_TTL:-24h}
+      MATCH_ACCEPT_TIMEOUT: ${MATCH_ACCEPT_TIMEOUT:-15s}
+      MATCH_JOIN_TIMEOUT: ${MATCH_JOIN_TIMEOUT:-30s}
+      MATCH_QUEUE_TTL: ${MATCH_QUEUE_TTL:-5m}
+      MATCH_REMATCH_COOLDOWN: ${MATCH_REMATCH_COOLDOWN:-60s}
+      SERVER_HEARTBEAT_TTL: ${SERVER_HEARTBEAT_TTL:-30s}
+      # Never expose synthetic bots through the container's externally bound listener.
+      DEV_BOTS_ENABLED: 'false'
+    ports:
+      - '127.0.0.1:${HTTP_PORT:-8080}:8080'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/health/ready']
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    restart: unless-stopped
+
+  launcher-preview:
+    # Opt-in browser-only UI; normal Docker startup leaves port 1420 to Tauri dev.
+    profiles: [preview]
+    build:
+      context: ./launcher
+      dockerfile: Dockerfile.preview
+    ports:
+      - '127.0.0.1:${LAUNCHER_PREVIEW_PORT:-1421}:8080'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/']
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    restart: unless-stopped
+
+volumes:
+  postgres18-data:

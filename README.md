@@ -36,6 +36,36 @@ Launcher (Ely.by OAuth / Yggdrasil) → Minecraft + Fabric Mod
 
 Лобби **не требует AFK Minecraft-сервера**: Fabric-клиент поддерживает WebSocket-сессию из главного меню. Игровые серверы нужны для матчей. Backend рассчитывает Elo и сохраняет результаты; клиент не является источником окончательных исходов. Команды сборки и схема поставки клиента описаны в [`fabric_mod/README.md`](fabric_mod/README.md).
 
+### Локальный Docker Compose (единый стек)
+
+Корневой [`compose.yaml`](compose.yaml) по умолчанию запускает **Go API, PostgreSQL 18 и Redis 8** в Docker. API доступен только на `127.0.0.1:8080`; PostgreSQL и Redis не публикуют порты наружу. Нативный Tauri-лаунчер запускается отдельно и использует `127.0.0.1:1420` для Vite. Опциональный браузерный preview запускается только с профилем `preview` и занимает `127.0.0.1:1421`. Данные PostgreSQL хранятся в отдельном томе `luminants-local_postgres18-data` и не пересекаются со старым томом из `backend/deployments/compose.yaml`.
+
+```sh
+# Один раз в корне репозитория (для нового окружения):
+cp .env.example .env
+# Заполните POSTGRES_PASSWORD и SERVER_API_KEY двумя разными значениями:
+# openssl rand -hex 32
+chmod 600 .env
+
+# Контейнеры собираются и запускаются из корня репозитория:
+docker compose up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:8080/health/ready
+
+# В отдельном терминале — полноценный Tauri launcher:
+cd launcher && pnpm tauri dev
+
+# Необязательный браузерный preview (из корня репозитория):
+docker compose --profile preview up -d --build launcher-preview
+# http://127.0.0.1:1421
+
+# Логи и остановка (без удаления данных):
+docker compose logs -f api
+docker compose down
+```
+
+**Порт 1420 зарезервирован за нативным Tauri dev launcher.** Preview на 1421 — только браузерная визуализация React: Ely.by OAuth, хранение учётных данных, установка и запуск Minecraft зависят от системного окружения и остаются нативными. Для проверки этих функций используйте `pnpm tauri dev`, а не браузерный preview. Сервер Purpur тоже отдельный процесс и не входит в этот Compose. Старый Compose для разработки backend можно продолжать использовать отдельно, но нельзя одновременно привязывать его API к порту 8080. Не запускайте `docker compose down -v`, если необходимо сохранить данные.
+
 ### Лаунчер
 
 Лаунчер устанавливает управляемую игровую сборку, проверяет целостность файлов и использует **Ely.by OAuth 2.0 / Yggdrasil + authlib-injector**. Учётные данные хранятся в секретном хранилище ОС; пароль не сохраняется. Лаунчер не требует Luminants Backend для установки и входа в Ely.by.
